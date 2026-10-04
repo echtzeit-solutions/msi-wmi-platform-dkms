@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "linux_msi_ms16v5",
+  "project_id": "660e034b-4534-46c1-aa9f-be19035d9e3c"
+}
