@@ -199,6 +199,8 @@ struct msi_wmi_platform_data {
 	/* Fan state snapshotted at suspend, re-applied after firmware (S3/hibernate) resume. */
 	u8 fan_table_cpu[32];
 	u8 fan_table_gpu[32];
+	u8 temp_table_cpu[32];
+	u8 temp_table_gpu[32];
 	bool fan_tables_enabled;
 	bool curves_saved;	/* factory fan curves fully snapshotted -> safe to restore */
 	DECLARE_BITMAP(features, MSI_FEAT_COUNT);	/* enabled features (msi_feature_id) */
@@ -1805,6 +1807,22 @@ static int msi_feat_fan_curves_suspend(struct msi_wmi_platform_data *data)
 				   sizeof(data->fan_table_gpu)) < 0)
 		return 0;
 
+	/*
+	 * The curve is four EC tables, not two: the temperature breakpoints live
+	 * behind Get/Set_Temperature, not Get/Set_Fan. The *_TEMP_TABLE subfeature
+	 * ids alias the *_FAN_TABLE ones (CPU 0x1, GPU 0x2) and are disambiguated
+	 * only by the method, so snapshotting the speeds alone silently leaves the
+	 * breakpoints to fall back to EC factory defaults on resume.
+	 */
+	data->temp_table_cpu[0] = MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE;
+	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_TEMPERATURE, data->temp_table_cpu,
+				   sizeof(data->temp_table_cpu)) < 0)
+		return 0;
+	data->temp_table_gpu[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE;
+	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_TEMPERATURE, data->temp_table_gpu,
+				   sizeof(data->temp_table_gpu)) < 0)
+		return 0;
+
 	data->fan_tables_enabled = true;
 	return 0;
 }
@@ -1823,6 +1841,14 @@ static int msi_feat_fan_curves_resume(struct msi_wmi_platform_data *data)
 	memcpy(buffer, data->fan_table_gpu, sizeof(buffer));
 	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_FAN_TABLE;
 	msi_wmi_platform_query(data, MSI_PLATFORM_SET_FAN, buffer, sizeof(buffer));
+
+	memcpy(buffer, data->temp_table_cpu, sizeof(buffer));
+	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE;
+	msi_wmi_platform_query(data, MSI_PLATFORM_SET_TEMPERATURE, buffer, sizeof(buffer));
+
+	memcpy(buffer, data->temp_table_gpu, sizeof(buffer));
+	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE;
+	msi_wmi_platform_query(data, MSI_PLATFORM_SET_TEMPERATURE, buffer, sizeof(buffer));
 
 	buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
 	if (!msi_wmi_platform_query(data, MSI_PLATFORM_GET_AP, buffer, sizeof(buffer))) {

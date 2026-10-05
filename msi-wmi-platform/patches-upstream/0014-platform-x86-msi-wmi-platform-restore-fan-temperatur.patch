@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Sat, 4 Oct 2026 20:40:00 +0200
+Subject: [PATCH 14/14] platform/x86: msi-wmi-platform: restore fan temperature
+ tables on resume
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A fan curve is four EC tables, not two: a speed table and a temperature
+breakpoint table, per fan. The speed tables are reached through
+Get/Set_Fan, the temperature tables through Get/Set_Temperature.
+
+The suspend snapshot only captured the two speed tables, so a firmware
+resume restored the speeds while the temperature breakpoints silently
+fell back to the EC's power-on defaults. The curve then looked half
+applied: hwmon reported the configured pwm values next to factory
+temperatures, and because the factory CPU and GPU breakpoints differ,
+two fans configured with an identical curve ended up with different
+ones.
+
+The omission is easy to miss because the subfeature ids alias --
+CPU_TEMP_TABLE equals CPU_FAN_TABLE (0x1) and GPU_TEMP_TABLE equals
+GPU_FAN_TABLE (0x2) -- so the tables are distinguished only by which
+method is called, and snapshotting speeds alone reads as symmetric.
+
+Snapshot and restore the temperature tables alongside the speed tables.
+msi_wmi_platform_curves_save(), which takes the factory snapshot for
+restore-on-unload, already handles all four.
+
+Observed on an MS-16V5 (Stealth GS66 12UHS): after resume the CPU table
+read back as the factory 0/55/60/65/70/90 instead of the configured
+50/55/60/65/68/80, while the pwm values survived intact.
+
+Signed-off-by: Florian Hänel <florian.haenel@echtzeit.solutions>
+Assisted-by: Claude:claude-opus-5
+---
+ drivers/platform/x86/msi-wmi-platform.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/platform/x86/msi-wmi-platform.c b/drivers/platform/x86/msi-wmi-platform.c
+--- a/drivers/platform/x86/msi-wmi-platform.c
++++ b/drivers/platform/x86/msi-wmi-platform.c
+@@ -199,6 +199,8 @@
+ 	/* Fan state snapshotted at suspend, re-applied after firmware (S3/hibernate) resume. */
+ 	u8 fan_table_cpu[32];
+ 	u8 fan_table_gpu[32];
++	u8 temp_table_cpu[32];
++	u8 temp_table_gpu[32];
+ 	bool fan_tables_enabled;
+ 	bool curves_saved;	/* factory fan curves fully snapshotted -> safe to restore */
+ 	DECLARE_BITMAP(features, MSI_FEAT_COUNT);	/* enabled features (msi_feature_id) */
+@@ -1805,6 +1807,22 @@
+ 				   sizeof(data->fan_table_gpu)) < 0)
+ 		return 0;
+ 
++	/*
++	 * The curve is four EC tables, not two: the temperature breakpoints live
++	 * behind Get/Set_Temperature, not Get/Set_Fan. The *_TEMP_TABLE subfeature
++	 * ids alias the *_FAN_TABLE ones (CPU 0x1, GPU 0x2) and are disambiguated
++	 * only by the method, so snapshotting the speeds alone silently leaves the
++	 * breakpoints to fall back to EC factory defaults on resume.
++	 */
++	data->temp_table_cpu[0] = MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE;
++	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_TEMPERATURE, data->temp_table_cpu,
++				   sizeof(data->temp_table_cpu)) < 0)
++		return 0;
++	data->temp_table_gpu[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE;
++	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_TEMPERATURE, data->temp_table_gpu,
++				   sizeof(data->temp_table_gpu)) < 0)
++		return 0;
++
+ 	data->fan_tables_enabled = true;
+ 	return 0;
+ }
+@@ -1824,6 +1842,14 @@
+ 	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_FAN_TABLE;
+ 	msi_wmi_platform_query(data, MSI_PLATFORM_SET_FAN, buffer, sizeof(buffer));
+ 
++	memcpy(buffer, data->temp_table_cpu, sizeof(buffer));
++	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE;
++	msi_wmi_platform_query(data, MSI_PLATFORM_SET_TEMPERATURE, buffer, sizeof(buffer));
++
++	memcpy(buffer, data->temp_table_gpu, sizeof(buffer));
++	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE;
++	msi_wmi_platform_query(data, MSI_PLATFORM_SET_TEMPERATURE, buffer, sizeof(buffer));
++
+ 	buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
+ 	if (!msi_wmi_platform_query(data, MSI_PLATFORM_GET_AP, buffer, sizeof(buffer))) {
+ 		buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
+-- 
+2.53.0
