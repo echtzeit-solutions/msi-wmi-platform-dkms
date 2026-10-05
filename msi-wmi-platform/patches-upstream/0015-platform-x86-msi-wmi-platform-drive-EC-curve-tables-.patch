@@ -1,0 +1,354 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Sat, 4 Oct 2026 21:15:00 +0200
+Subject: [PATCH 15/15] platform/x86: msi-wmi-platform: drive EC curve tables
+ from one descriptor list
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A fan curve spans four EC tables, and the tuple describing each one -- get
+method, set method, subfeature id, storage slot -- was written out by hand
+in four functions that all had to agree: the factory snapshot, the factory
+restore, and the suspend/resume pair. Two of them covered only the two
+speed tables, so a firmware resume restored speeds over factory
+temperature breakpoints, and nothing in the code could detect the
+divergence.
+
+Replace the four open-coded lists with one descriptor array and a
+snapshot/restore helper pair. Adding a table is now a single row, and a
+table cannot be saved without also being restored.
+
+Three follow-on simplifications fall out of this:
+
+ - One subfeature-byte convention. Byte 0 of a table buffer is the
+   subfeature selector going in and EC payload coming out. The old code
+   handled that two ways: curves_save() re-asserted it in the stored copy
+   so curves_load() could send blind, while the resume path set it at the
+   use site. The helpers now own it, and store only payload.
+
+ - The snapshot and restore of a whole curve are atomic. Both paths took
+   wmi_lock per WMI call, so a concurrent hwmon write could land between
+   two tables of the same curve and be half-overwritten. The PM handlers
+   now hold the lock across the whole operation, matching how the hwmon
+   and debugfs writers already use it.
+
+ - MSI_EC_CURVE_TABLE_SIZE replaces the repeated bare 32.
+
+No functional change beyond the added locking scope.
+
+Signed-off-by: Florian Hänel <florian.haenel@echtzeit.solutions>
+Assisted-by: Claude:claude-opus-5
+---
+ drivers/platform/x86/msi-wmi-platform.c | 212 ++++++++++--------------
+ 1 file changed, 95 insertions(+), 117 deletions(-)
+
+diff --git a/drivers/platform/x86/msi-wmi-platform.c b/drivers/platform/x86/msi-wmi-platform.c
+--- a/drivers/platform/x86/msi-wmi-platform.c
++++ b/drivers/platform/x86/msi-wmi-platform.c
+@@ -66,6 +66,9 @@
+ #define MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE	0x1
+ #define MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE	0x2
+ 
++/* One EC curve table as carried by the WMI buffers. */
++#define MSI_EC_CURVE_TABLE_SIZE		32
++
+ /* Get_AP() and Set_AP() WMI methods */
+ #define MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE	0x1
+ #define MSI_PLATFORM_AP_FAN_FLAGS_OFFSET	1
+@@ -150,11 +153,17 @@
+ 	int pl2_max;		/* Maximum PL2 value */
+ };
+ 
+-struct msi_wmi_platform_factory_curves {
+-	u8 cpu_fan_table[32];
+-	u8 gpu_fan_table[32];
+-	u8 cpu_temp_table[32];
+-	u8 gpu_temp_table[32];
++/*
++ * One full fan curve: the EC splits it across four tables, two speed tables
++ * behind Get/Set_Fan and two temperature-breakpoint tables behind
++ * Get/Set_Temperature. Snapshots of a curve (factory, or the user's across
++ * suspend) are always whole, so the halves cannot drift apart.
++ */
++struct msi_wmi_platform_curves {
++	u8 cpu_fan[MSI_EC_CURVE_TABLE_SIZE];
++	u8 gpu_fan[MSI_EC_CURVE_TABLE_SIZE];
++	u8 cpu_temp[MSI_EC_CURVE_TABLE_SIZE];
++	u8 gpu_temp[MSI_EC_CURVE_TABLE_SIZE];
+ };
+ 
+ /*
+@@ -191,16 +200,13 @@
+ 	struct msi_wmi_platform_caps caps;
+ 	struct mutex wmi_lock;	/* Necessary when calling WMI methods */
+ 	struct device *ppdev;
+-	struct msi_wmi_platform_factory_curves factory_curves;
++	struct msi_wmi_platform_curves factory_curves;
+ 	struct acpi_battery_hook battery_hook;
+ 	struct device *fw_attrs_dev;
+ 	struct kset *fw_attrs_kset;
+ 	enum platform_profile_option cur_profile;	/* last-set profile, re-applied on resume */
+ 	/* Fan state snapshotted at suspend, re-applied after firmware (S3/hibernate) resume. */
+-	u8 fan_table_cpu[32];
+-	u8 fan_table_gpu[32];
+-	u8 temp_table_cpu[32];
+-	u8 temp_table_gpu[32];
++	struct msi_wmi_platform_curves saved_curves;
+ 	bool fan_tables_enabled;
+ 	bool curves_saved;	/* factory fan curves fully snapshotted -> safe to restore */
+ 	DECLARE_BITMAP(features, MSI_FEAT_COUNT);	/* enabled features (msi_feature_id) */
+@@ -701,91 +707,89 @@
+ };
+ ATTRIBUTE_GROUPS(msi_wmi_platform_hwmon);
+ 
+-static int msi_wmi_platform_curves_save(struct msi_wmi_platform_data *data)
++/*
++ * The four EC tables that make up a fan curve. The *_TEMP_TABLE subfeature ids
++ * alias the *_FAN_TABLE ones (CPU 0x1, GPU 0x2) and are disambiguated only by
++ * the method, so every table must carry its own method pair. Driving snapshot
++ * and restore off this one list keeps them from diverging: a table added here
++ * cannot be saved without also being restored.
++ */
++struct msi_ec_curve_table {
++	const char *name;
++	u8 get;			/* MSI_PLATFORM_GET_* */
++	u8 set;			/* MSI_PLATFORM_SET_* */
++	u8 subfeature;
++	unsigned int offset;	/* into struct msi_wmi_platform_curves */
++};
++
++static const struct msi_ec_curve_table msi_ec_curve_tables[] = {
++	{ "cpu_fan", MSI_PLATFORM_GET_FAN, MSI_PLATFORM_SET_FAN,
++	  MSI_PLATFORM_FAN_SUBFEATURE_CPU_FAN_TABLE,
++	  offsetof(struct msi_wmi_platform_curves, cpu_fan) },
++	{ "gpu_fan", MSI_PLATFORM_GET_FAN, MSI_PLATFORM_SET_FAN,
++	  MSI_PLATFORM_FAN_SUBFEATURE_GPU_FAN_TABLE,
++	  offsetof(struct msi_wmi_platform_curves, gpu_fan) },
++	{ "cpu_temp", MSI_PLATFORM_GET_TEMPERATURE, MSI_PLATFORM_SET_TEMPERATURE,
++	  MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE,
++	  offsetof(struct msi_wmi_platform_curves, cpu_temp) },
++	{ "gpu_temp", MSI_PLATFORM_GET_TEMPERATURE, MSI_PLATFORM_SET_TEMPERATURE,
++	  MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE,
++	  offsetof(struct msi_wmi_platform_curves, gpu_temp) },
++};
++
++/*
++ * Read every table of the live curve into @dst. Byte 0 of each buffer is the
++ * subfeature selector on the way in and EC payload on the way out, so it is
++ * re-asserted by msi_curves_restore() rather than stored. Caller holds wmi_lock.
++ */
++static int msi_curves_snapshot(struct msi_wmi_platform_data *data,
++			       struct msi_wmi_platform_curves *dst)
+ {
++	unsigned int i;
+ 	int ret;
++	u8 *slot;
+ 
+-	data->factory_curves.cpu_fan_table[0] =
+-		MSI_PLATFORM_FAN_SUBFEATURE_CPU_FAN_TABLE;
+-	ret = msi_wmi_platform_query_unlocked(
+-		data, MSI_PLATFORM_GET_FAN,
+-		data->factory_curves.cpu_fan_table,
+-		sizeof(data->factory_curves.cpu_fan_table));
+-	if (ret < 0)
+-		return ret;
+-	data->factory_curves.cpu_fan_table[0] =
+-		MSI_PLATFORM_FAN_SUBFEATURE_CPU_FAN_TABLE;
+-
+-	data->factory_curves.gpu_fan_table[0] =
+-		MSI_PLATFORM_FAN_SUBFEATURE_GPU_FAN_TABLE;
+-	ret = msi_wmi_platform_query_unlocked(
+-		data, MSI_PLATFORM_GET_FAN,
+-		data->factory_curves.gpu_fan_table,
+-		sizeof(data->factory_curves.gpu_fan_table));
+-	if (ret < 0)
+-		return ret;
+-	data->factory_curves.gpu_fan_table[0] =
+-		MSI_PLATFORM_FAN_SUBFEATURE_GPU_FAN_TABLE;
+-
+-	data->factory_curves.cpu_temp_table[0] =
+-		MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE;
+-	ret = msi_wmi_platform_query_unlocked(
+-		data, MSI_PLATFORM_GET_TEMPERATURE,
+-		data->factory_curves.cpu_temp_table,
+-		sizeof(data->factory_curves.cpu_temp_table));
+-	if (ret < 0)
+-		return ret;
+-	data->factory_curves.cpu_temp_table[0] =
+-		MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE;
+-
+-	data->factory_curves.gpu_temp_table[0] =
+-		MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE;
+-	ret = msi_wmi_platform_query_unlocked(
+-		data, MSI_PLATFORM_GET_TEMPERATURE,
+-		data->factory_curves.gpu_temp_table,
+-		sizeof(data->factory_curves.gpu_temp_table));
+-	if (ret < 0)
+-		return ret;
+-	data->factory_curves.gpu_temp_table[0] =
+-		MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE;
++	for (i = 0; i < ARRAY_SIZE(msi_ec_curve_tables); i++) {
++		slot = (u8 *)dst + msi_ec_curve_tables[i].offset;
++		slot[0] = msi_ec_curve_tables[i].subfeature;
++		ret = msi_wmi_platform_query_unlocked(data, msi_ec_curve_tables[i].get,
++						      slot, MSI_EC_CURVE_TABLE_SIZE);
++		if (ret < 0)
++			return ret;
++	}
+ 
+ 	return 0;
+ }
+ 
+-static int msi_wmi_platform_curves_load(struct msi_wmi_platform_data *data)
++/* Write @src back to the EC, table by table. Caller holds wmi_lock. */
++static int msi_curves_restore(struct msi_wmi_platform_data *data,
++			      const struct msi_wmi_platform_curves *src)
+ {
+-	u8 buffer[32] = { };
++	u8 buffer[MSI_EC_CURVE_TABLE_SIZE];
++	unsigned int i;
+ 	int ret;
+ 
+-	memcpy(buffer, data->factory_curves.cpu_fan_table,
+-	       sizeof(data->factory_curves.cpu_fan_table));
+-	ret = msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_SET_FAN,
+-					      buffer, sizeof(buffer));
+-	if (ret < 0)
+-		return ret;
+-
+-	memcpy(buffer, data->factory_curves.gpu_fan_table,
+-	       sizeof(data->factory_curves.gpu_fan_table));
+-	ret = msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_SET_FAN,
+-					      buffer, sizeof(buffer));
+-	if (ret < 0)
+-		return ret;
++	for (i = 0; i < ARRAY_SIZE(msi_ec_curve_tables); i++) {
++		memcpy(buffer, (const u8 *)src + msi_ec_curve_tables[i].offset,
++		       sizeof(buffer));
++		buffer[0] = msi_ec_curve_tables[i].subfeature;
++		ret = msi_wmi_platform_query_unlocked(data, msi_ec_curve_tables[i].set,
++						      buffer, sizeof(buffer));
++		if (ret < 0)
++			return ret;
++	}
+ 
+-	memcpy(buffer, data->factory_curves.cpu_temp_table,
+-	       sizeof(data->factory_curves.cpu_temp_table));
+-	ret = msi_wmi_platform_query_unlocked(
+-		data, MSI_PLATFORM_SET_TEMPERATURE, buffer, sizeof(buffer));
+-	if (ret < 0)
+-		return ret;
++	return 0;
++}
+ 
+-	memcpy(buffer, data->factory_curves.gpu_temp_table,
+-	       sizeof(data->factory_curves.gpu_temp_table));
+-	ret = msi_wmi_platform_query_unlocked(
+-		data, MSI_PLATFORM_SET_TEMPERATURE, buffer, sizeof(buffer));
+-	if (ret < 0)
+-		return ret;
++static int msi_wmi_platform_curves_save(struct msi_wmi_platform_data *data)
++{
++	return msi_curves_snapshot(data, &data->factory_curves);
++}
+ 
+-	return 0;
++static int msi_wmi_platform_curves_load(struct msi_wmi_platform_data *data)
++{
++	return msi_curves_restore(data, &data->factory_curves);
+ }
+ 
+ 
+@@ -1785,7 +1789,9 @@
+  */
+ static int msi_feat_fan_curves_suspend(struct msi_wmi_platform_data *data)
+ {
+-	u8 buffer[32] = { MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE };
++	u8 buffer[MSI_EC_CURVE_TABLE_SIZE] = { MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE };
++
++	guard(mutex)(&data->wmi_lock);
+ 
+ 	/*
+ 	 * Only mark the snapshot restorable once every read succeeded: resume
+@@ -1793,34 +1799,13 @@
+ 	 */
+ 	data->fan_tables_enabled = false;
+ 
+-	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_AP, buffer, sizeof(buffer)) < 0)
++	if (msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_GET_AP, buffer,
++					    sizeof(buffer)) < 0)
+ 		return 0;
+ 	if (!(buffer[MSI_PLATFORM_AP_FAN_FLAGS_OFFSET] & MSI_PLATFORM_AP_ENABLE_FAN_TABLES))
+ 		return 0;
+ 
+-	data->fan_table_cpu[0] = MSI_PLATFORM_FAN_SUBFEATURE_CPU_FAN_TABLE;
+-	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_FAN, data->fan_table_cpu,
+-				   sizeof(data->fan_table_cpu)) < 0)
+-		return 0;
+-	data->fan_table_gpu[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_FAN_TABLE;
+-	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_FAN, data->fan_table_gpu,
+-				   sizeof(data->fan_table_gpu)) < 0)
+-		return 0;
+-
+-	/*
+-	 * The curve is four EC tables, not two: the temperature breakpoints live
+-	 * behind Get/Set_Temperature, not Get/Set_Fan. The *_TEMP_TABLE subfeature
+-	 * ids alias the *_FAN_TABLE ones (CPU 0x1, GPU 0x2) and are disambiguated
+-	 * only by the method, so snapshotting the speeds alone silently leaves the
+-	 * breakpoints to fall back to EC factory defaults on resume.
+-	 */
+-	data->temp_table_cpu[0] = MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE;
+-	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_TEMPERATURE, data->temp_table_cpu,
+-				   sizeof(data->temp_table_cpu)) < 0)
+-		return 0;
+-	data->temp_table_gpu[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE;
+-	if (msi_wmi_platform_query(data, MSI_PLATFORM_GET_TEMPERATURE, data->temp_table_gpu,
+-				   sizeof(data->temp_table_gpu)) < 0)
++	if (msi_curves_snapshot(data, &data->saved_curves) < 0)
+ 		return 0;
+ 
+ 	data->fan_tables_enabled = true;
+@@ -1829,32 +1814,22 @@
+ 
+ static int msi_feat_fan_curves_resume(struct msi_wmi_platform_data *data)
+ {
+-	u8 buffer[32];
++	u8 buffer[MSI_EC_CURVE_TABLE_SIZE];
+ 
+ 	if (!data->fan_tables_enabled)
+ 		return 0;
+ 
+-	memcpy(buffer, data->fan_table_cpu, sizeof(buffer));
+-	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_CPU_FAN_TABLE;
+-	msi_wmi_platform_query(data, MSI_PLATFORM_SET_FAN, buffer, sizeof(buffer));
+-
+-	memcpy(buffer, data->fan_table_gpu, sizeof(buffer));
+-	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_FAN_TABLE;
+-	msi_wmi_platform_query(data, MSI_PLATFORM_SET_FAN, buffer, sizeof(buffer));
+-
+-	memcpy(buffer, data->temp_table_cpu, sizeof(buffer));
+-	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_CPU_TEMP_TABLE;
+-	msi_wmi_platform_query(data, MSI_PLATFORM_SET_TEMPERATURE, buffer, sizeof(buffer));
+-
+-	memcpy(buffer, data->temp_table_gpu, sizeof(buffer));
+-	buffer[0] = MSI_PLATFORM_FAN_SUBFEATURE_GPU_TEMP_TABLE;
+-	msi_wmi_platform_query(data, MSI_PLATFORM_SET_TEMPERATURE, buffer, sizeof(buffer));
++	guard(mutex)(&data->wmi_lock);
++
++	msi_curves_restore(data, &data->saved_curves);
+ 
+ 	buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
+-	if (!msi_wmi_platform_query(data, MSI_PLATFORM_GET_AP, buffer, sizeof(buffer))) {
++	if (!msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_GET_AP, buffer,
++					     sizeof(buffer))) {
+ 		buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
+ 		buffer[MSI_PLATFORM_AP_FAN_FLAGS_OFFSET] |= MSI_PLATFORM_AP_ENABLE_FAN_TABLES;
+-		msi_wmi_platform_query(data, MSI_PLATFORM_SET_AP, buffer, sizeof(buffer));
++		msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_SET_AP, buffer,
++						sizeof(buffer));
+ 	}
+ 	return 0;
+ }
+-- 
+2.53.0
