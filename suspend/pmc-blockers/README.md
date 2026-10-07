@@ -1,0 +1,48 @@
+# pmc_blockers: name what keeps Alder Lake-P out of S0ix
+
+On Alder Lake-P the PMC keeps per-condition counters in its Shared SRAM (PCI `00:14.2`,
+`8086:51ef`, BAR0). Windows' Intel PEP driver (`intelpep.sys`) reads them around every Modern
+Standby and turns the non-zero ones into the "NoHwDrips" reasons shown in `powercfg /sleepstudy`.
+Linux's `intel_pmc_core` doesn't expose them on ADL-P. This module does, via debugfs:
+
+| File | Content |
+|---|---|
+| `/sys/kernel/debug/pmc_blockers/counters` | current value of every named counter |
+| `/sys/kernel/debug/pmc_blockers/last_suspend` | per-counter delta across the last system suspend |
+
+Two counter lists, with Intel's own names (from `intelpep.sys` 10.0.26100.8737):
+
+- `BTC_*` (109 entries, BAR0+0x1d00..0x1efc): blocking time, 10 ms per tick. Time a condition
+  stopped SLP_S0 while the package was in C10.
+- `PMC_*` (43 entries, BAR0+0x1804..0x1a40): PMC activity, 1 us per tick. These only count when
+  energy reporting is enabled (PWRM+0x1048 bit 1, which intelpep sets); load with `enable_er=1`.
+
+`*` marks the counters intelpep reports as blockers (flag 2). Unmarked ones are tracked only, and
+often run at 100% as a consequence of not being in S0ix (clock partitions, oscillators).
+
+The module enables the BAR's memory decode (it's off after boot) and restores the PCI command
+register on unload. It only binds on Alder Lake-P (CPU model 0x9A) with the 0x51ef Shared SRAM.
+
+## Example (MS-16V5, Linux s2idle, 38 s in C10, no S0ix)
+
+```
+* 0x1ea4 BTC_POWER_MANAGEMENT_PCH_UNIT_NOT_IDLE      3462   34.620 s
+* 0x182c PMC_THERMAL_SENSOR_ON_OFF_ACTIVITY       1737142    1.737 s
+```
+
+## Install / use
+
+```bash
+sudo ./install.sh                          # DKMS + /etc/modules-load.d/pmc-blockers.conf
+sudo modprobe pmc_blockers enable_er=1     # or with energy reporting
+sudo cat /sys/kernel/debug/pmc_blockers/last_suspend
+```
+
+Remove: `sudo rm /etc/modules-load.d/pmc-blockers.conf; sudo dkms remove pmc-blockers-dkms/0.1 --all`.
+
+## Regenerating the name tables
+
+`adlp_counters.h` is generated from `adlp-counters.json` (the two tables extracted from intelpep's
+`Pepv2AdlPMPchS0ixBlockingTimeCtrList` and `Pepv2AdlPMPchErCtrList`): `./gen_counters.py`.
+
+Upstream, this belongs in `drivers/platform/x86/intel/pmc/` as an ADL-P debugfs file.
