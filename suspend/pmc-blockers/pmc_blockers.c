@@ -9,10 +9,19 @@
  * DRIPS to name the blockers in its sleep study; intel_pmc_core does not
  * expose them on ADL. The BAR has memory decode disabled after boot.
  *
+ * The PMC firmware also logs its power-management events (LPM mode enter,
+ * S0ix entry/abort/exit, idle monitor, sideband packets) to a trace ring in
+ * the same SRAM: 0x3c00..0x3dff, write pointer (PMC address) at +0x0c, data
+ * 0x3c14..0x3dfc wrapping. A record is [args (reverse order)] [nargs << 24 |
+ * code] [timestamp]; it ends just before the write pointer. The timestamp is
+ * the PMC's free-running Timer0; its clock rate is not known.
+ *
  * debugfs (pmc_blockers/):
- *   counters      current raw value of every named counter
- *   last_suspend  per-counter delta across the last system suspend
- *                 ('*' = counter intelpep reports as a blocker)
+ *   counters            current raw value of every named counter
+ *   last_suspend        per-counter delta across the last system suspend
+ *                       ('*' = counter intelpep reports as a blocker)
+ *   trace               decoded trace ring, oldest record first
+ *   last_suspend_trace  trace records logged during the last system suspend
  *
  * The PMC_* counters only count once energy reporting is enabled
  * (PWRM+0x1048 bit 1, as intelpep does); enable_er=1 sets that bit.
@@ -40,6 +49,15 @@
 #define PWRM_ER_CAP		0x1818	/* bit 2: energy reporting supported */
 #define PWRM_ER_CTL		0x1048	/* bit 1: energy reporting enable */
 
+#define TRACE_OFF		0x3c00
+#define TRACE_DWORDS		0x80
+#define TRACE_WP		3		/* dword index of the write pointer */
+#define TRACE_D0		5		/* first data dword (0x3c14) */
+#define TRACE_N			(TRACE_DWORDS - TRACE_D0)
+#define TRACE_PMC_ADDR		0xfe013c00	/* PMC address of host offset 0x3c00 */
+#define TRACE_MAX_ARGS		8
+#define TRACE_MAX_RECS		(TRACE_N / 2)
+
 #define BTC_TICKS_PER_SEC	100
 #define ER_TICKS_PER_SEC	1000000
 
@@ -59,6 +77,18 @@ static DEFINE_MUTEX(snap_lock);
 static u32 pre_btc[NBTC], pre_er[NER];
 static u32 delta_btc[NBTC], delta_er[NER];
 static bool have_pre, have_delta;
+static bool have_trace;
+
+struct trace_rec {
+	u32 code;
+	u32 ts;
+	unsigned int nargs;
+	int start;		/* unwrapped ring position of the first arg */
+};
+
+/* snapshots and decode scratch, all under snap_lock */
+static u32 pre_trace[TRACE_DWORDS], post_trace[TRACE_DWORDS], cur_trace[TRACE_DWORDS];
+static struct trace_rec trace_recs[TRACE_MAX_RECS];
 
 static void snapshot(u32 *btc, u32 *er)
 {
@@ -109,6 +139,170 @@ static int last_suspend_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(last_suspend);
 
+static void trace_read(u32 *w)
+{
+	unsigned int i;
+
+	for (i = 0; i < TRACE_DWORDS; i++)
+		w[i] = readl(ssram + TRACE_OFF + 4 * i);
+}
+
+static u32 ring_at(const u32 *w, int pos)
+{
+	return w[TRACE_D0 + ((pos - TRACE_D0) % TRACE_N + TRACE_N) % TRACE_N];
+}
+
+/* write pointer as a dword index into w[], or -1 if the ring is not set up */
+static int trace_wp(const u32 *w)
+{
+	u32 wp = w[TRACE_WP];
+
+	if (wp & 3 || wp < TRACE_PMC_ADDR + 4 * TRACE_D0 ||
+	    wp > TRACE_PMC_ADDR + 4 * TRACE_DWORDS)
+		return -1;
+	return (wp - TRACE_PMC_ADDR) / 4;
+}
+
+/*
+ * Walk the ring backwards from its write pointer, newest record first. If
+ * stop_w is given, stop at its newest record (the ring as it was then);
+ * *found tells whether that record was reached, i.e. nothing was lost.
+ */
+static int trace_walk(const u32 *w, const u32 *stop_w, struct trace_rec *r,
+		      bool *found)
+{
+	int p = trace_wp(w), stop_p = -1, used = 0, cnt = 0;
+	u32 stop_ts = 0, hdr;
+	unsigned int n;
+
+	if (found)
+		*found = false;
+	if (p < 0)
+		return -EIO;
+	if (stop_w) {
+		stop_p = trace_wp(stop_w);
+		if (stop_p >= 0)
+			stop_ts = ring_at(stop_w, stop_p - 1);
+	}
+
+	while (used + 2 <= TRACE_N && cnt < TRACE_MAX_RECS) {
+		if (stop_p >= 0 && (p - stop_p) % TRACE_N == 0 &&
+		    ring_at(w, p - 1) == stop_ts) {
+			*found = true;
+			break;
+		}
+		hdr = ring_at(w, p - 2);
+		n = hdr >> 24;
+		if (!hdr || n > TRACE_MAX_ARGS || used + 2 + n > TRACE_N)
+			break;
+		r[cnt].code = hdr & 0xffffff;
+		r[cnt].ts = ring_at(w, p - 1);
+		r[cnt].nargs = n;
+		r[cnt].start = p - 2 - n;
+		cnt++;
+		p -= 2 + n;
+		used += 2 + n;
+	}
+	return cnt;
+}
+
+/* names from the PMC firmware (PMCC000) trace call sites */
+static const char *trace_name(u32 code)
+{
+	switch (code) {
+	case 0x2800: return "LPM_ENTER";
+	case 0x2801: return "LPM_ENTER_DONE";
+	case 0x2802: return "S0IX_ENTRY";
+	case 0x2803: return "S0IX_ENTRY_DONE";
+	case 0x2804: return "S0IX_EXIT";
+	case 0x2805: return "S0IX_EXIT_DONE";
+	case 0x2806: return "S0IX_ABORT";
+	case 0x2807: return "S0IX_ABORT_DONE";
+	case 0x2808: return "S0IX_EXIT_HELPER";
+	case 0x2809: return "S0IX_EXIT_HELPER_DONE";
+	case 0x2300: return "SB_RX_PACKET";	/* eSPI OOB (EC PECI) packet */
+	}
+	if (code >= 0x2301 && code <= 0x2305)
+		return "SB_RX_STEP";
+	if (code >= 0x2b00 && code <= 0x2b07)
+		return "IDLE_MONITOR";
+	if (code >= 0x2900 && code <= 0x29ff)
+		return "IDLE_SCAN";
+	if (code >= 0x2100 && code <= 0x2aff)
+		return "IPC_SB_CMD";
+	if (code >= 0x100 && code <= 0x10a)
+		return "BOOT";
+	return "";
+}
+
+static void trace_show(struct seq_file *s, const u32 *w, const u32 *stop_w)
+{
+	struct trace_rec *r = trace_recs;
+	unsigned int lpm = 0, entry = 0, abort = 0, exit = 0, sb = 0;
+	bool found;
+	int cnt, i, k;
+
+	cnt = trace_walk(w, stop_w, r, &found);
+	if (cnt < 0) {
+		seq_printf(s, "trace ring not initialized (write pointer %#x)\n", w[TRACE_WP]);
+		return;
+	}
+
+	for (i = 0; i < cnt; i++) {
+		lpm += r[i].code == 0x2800;
+		entry += r[i].code == 0x2802;
+		abort += r[i].code == 0x2806;
+		exit += r[i].code == 0x2804;
+		sb += r[i].code == 0x2300;
+	}
+	seq_printf(s, "%d records: LPM_ENTER %u, S0IX_ENTRY %u, S0IX_ABORT %u, S0IX_EXIT %u, SB_RX_PACKET %u\n",
+		   cnt, lpm, entry, abort, exit, sb);
+	if (stop_w && !found)
+		seq_puts(s, "ring wrapped: older records of this suspend were overwritten\n");
+
+	for (i = cnt - 1; i >= 0; i--) {
+		seq_printf(s, "%#010x %+11d %#06x %s", r[i].ts,
+			   i == cnt - 1 ? 0 : (int)(r[i].ts - r[i + 1].ts),
+			   r[i].code, trace_name(r[i].code));
+		for (k = 0; k < r[i].nargs; k++)
+			seq_printf(s, " %#x", ring_at(w, r[i].start + k));
+		seq_putc(s, '\n');
+	}
+}
+
+static int trace_show_cur(struct seq_file *s, void *unused)
+{
+	guard(mutex)(&snap_lock);
+	trace_read(cur_trace);
+	trace_show(s, cur_trace, NULL);
+	return 0;
+}
+
+static int trace_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, trace_show_cur, NULL);
+}
+
+static const struct file_operations trace_fops = {
+	.owner		= THIS_MODULE,
+	.open		= trace_open,
+	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+static int last_suspend_trace_show(struct seq_file *s, void *unused)
+{
+	guard(mutex)(&snap_lock);
+	if (!have_trace) {
+		seq_puts(s, "no suspend recorded yet\n");
+		return 0;
+	}
+	trace_show(s, post_trace, pre_trace);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(last_suspend_trace);
+
 static int pmc_blockers_pm_notify(struct notifier_block *nb, unsigned long action,
 				  void *data)
 {
@@ -119,18 +313,21 @@ static int pmc_blockers_pm_notify(struct notifier_block *nb, unsigned long actio
 	switch (action) {
 	case PM_SUSPEND_PREPARE:
 		snapshot(pre_btc, pre_er);
+		trace_read(pre_trace);
 		have_pre = true;
 		break;
 	case PM_POST_SUSPEND:
 		if (!have_pre)
 			break;
 		snapshot(btc, er);
+		trace_read(post_trace);
 		for (i = 0; i < NBTC; i++)	/* u32 subtraction handles wrap */
 			delta_btc[i] = btc[i] - pre_btc[i];
 		for (i = 0; i < NER; i++)
 			delta_er[i] = er[i] - pre_er[i];
 		have_pre = false;
 		have_delta = true;
+		have_trace = true;
 		break;
 	}
 	return NOTIFY_DONE;
@@ -213,6 +410,9 @@ static int __init pmc_blockers_init(void)
 	dbg_dir = debugfs_create_dir(KBUILD_MODNAME, NULL);
 	debugfs_create_file("counters", 0444, dbg_dir, NULL, &counters_fops);
 	debugfs_create_file("last_suspend", 0444, dbg_dir, NULL, &last_suspend_fops);
+	debugfs_create_file("trace", 0444, dbg_dir, NULL, &trace_fops);
+	debugfs_create_file("last_suspend_trace", 0444, dbg_dir, NULL,
+			    &last_suspend_trace_fops);
 
 	pr_info("Shared SRAM at %pa, %zu BTC + %zu ER counters\n", &start, NBTC, NER);
 	return 0;
