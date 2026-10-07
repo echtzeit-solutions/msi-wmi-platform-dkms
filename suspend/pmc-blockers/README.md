@@ -22,6 +22,11 @@ Two counter lists, with Intel's own names (from `intelpep.sys` 10.0.26100.8737):
 `*` marks the counters intelpep reports as blockers (flag 2). Unmarked ones are tracked only, and
 often run at 100% as a consequence of not being in S0ix (clock partitions, oscillators).
 
+For s2idle, "last suspend" means the LPS0 window: the module registers ACPI LPS0 prepare/restore
+hooks (`acpi_register_lps0_dev`), so the snapshots are taken after the last device suspended and
+before the first one resumes. Device suspend/resume traffic then stays out of the deltas and the
+trace. Other sleep states fall back to a PM notifier.
+
 The module enables the BAR's memory decode (it's off after boot) and restores the PCI command
 register on unload. It only binds on Alder Lake-P (CPU model 0x9A) with the 0x51ef Shared SRAM.
 
@@ -70,7 +75,7 @@ sudo modprobe pmc_blockers enable_er=1     # or with energy reporting
 sudo cat /sys/kernel/debug/pmc_blockers/last_suspend
 ```
 
-Remove: `sudo rm /etc/modules-load.d/pmc-blockers.conf; sudo dkms remove pmc-blockers-dkms/0.2 --all`.
+Remove: `sudo rm /etc/modules-load.d/pmc-blockers.conf; sudo dkms remove pmc-blockers-dkms/0.3 --all`.
 
 ## Regenerating the name tables
 

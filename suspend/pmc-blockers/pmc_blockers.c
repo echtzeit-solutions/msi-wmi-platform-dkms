@@ -23,12 +23,18 @@
  *   trace               decoded trace ring, oldest record first
  *   last_suspend_trace  trace records logged during the last system suspend
  *
+ * For s2idle the "last suspend" window is the LPS0 window (snapshots from
+ * the ACPI LPS0 prepare/restore hooks, i.e. after the last device suspended
+ * and before the first resumed), so device suspend/resume activity does not
+ * pollute it. Other sleep states fall back to the PM notifier window.
+ *
  * The PMC_* counters only count once energy reporting is enabled
  * (PWRM+0x1048 bit 1, as intelpep does); enable_er=1 sets that bit.
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/acpi.h>
 #include <linux/debugfs.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -78,6 +84,7 @@ static u32 pre_btc[NBTC], pre_er[NER];
 static u32 delta_btc[NBTC], delta_er[NER];
 static bool have_pre, have_delta;
 static bool have_trace;
+static bool in_lps0;		/* LPS0 hooks own the current snapshot */
 
 struct trace_rec {
 	u32 code;
@@ -303,31 +310,66 @@ static int last_suspend_trace_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(last_suspend_trace);
 
+/* callers hold snap_lock */
+static void snap_pre(void)
+{
+	snapshot(pre_btc, pre_er);
+	trace_read(pre_trace);
+	have_pre = true;
+}
+
+static void snap_post(void)
+{
+	static u32 btc[NBTC], er[NER];
+	unsigned int i;
+
+	if (!have_pre)
+		return;
+	snapshot(btc, er);
+	trace_read(post_trace);
+	for (i = 0; i < NBTC; i++)	/* u32 subtraction handles wrap */
+		delta_btc[i] = btc[i] - pre_btc[i];
+	for (i = 0; i < NER; i++)
+		delta_er[i] = er[i] - pre_er[i];
+	have_pre = false;
+	have_delta = true;
+	have_trace = true;
+}
+
+static void pmc_blockers_lps0_prepare(void)
+{
+	guard(mutex)(&snap_lock);
+	in_lps0 = true;
+	snap_pre();
+}
+
+static void pmc_blockers_lps0_restore(void)
+{
+	guard(mutex)(&snap_lock);
+	snap_post();
+}
+
+static struct acpi_s2idle_dev_ops pmc_blockers_lps0_ops = {
+	.prepare = pmc_blockers_lps0_prepare,
+	.restore = pmc_blockers_lps0_restore,
+};
+
+static bool lps0_registered;
+
 static int pmc_blockers_pm_notify(struct notifier_block *nb, unsigned long action,
 				  void *data)
 {
-	u32 btc[NBTC], er[NER];
-	unsigned int i;
-
 	guard(mutex)(&snap_lock);
 	switch (action) {
 	case PM_SUSPEND_PREPARE:
-		snapshot(pre_btc, pre_er);
-		trace_read(pre_trace);
-		have_pre = true;
+		in_lps0 = false;
+		snap_pre();
 		break;
 	case PM_POST_SUSPEND:
-		if (!have_pre)
-			break;
-		snapshot(btc, er);
-		trace_read(post_trace);
-		for (i = 0; i < NBTC; i++)	/* u32 subtraction handles wrap */
-			delta_btc[i] = btc[i] - pre_btc[i];
-		for (i = 0; i < NER; i++)
-			delta_er[i] = er[i] - pre_er[i];
-		have_pre = false;
-		have_delta = true;
-		have_trace = true;
+		if (in_lps0)		/* already taken in the LPS0 window */
+			in_lps0 = false;
+		else
+			snap_post();
 		break;
 	}
 	return NOTIFY_DONE;
@@ -407,6 +449,8 @@ static int __init pmc_blockers_init(void)
 	if (ret)
 		goto err_unmap;
 
+	lps0_registered = !acpi_register_lps0_dev(&pmc_blockers_lps0_ops);
+
 	dbg_dir = debugfs_create_dir(KBUILD_MODNAME, NULL);
 	debugfs_create_file("counters", 0444, dbg_dir, NULL, &counters_fops);
 	debugfs_create_file("last_suspend", 0444, dbg_dir, NULL, &last_suspend_fops);
@@ -414,7 +458,8 @@ static int __init pmc_blockers_init(void)
 	debugfs_create_file("last_suspend_trace", 0444, dbg_dir, NULL,
 			    &last_suspend_trace_fops);
 
-	pr_info("Shared SRAM at %pa, %zu BTC + %zu ER counters\n", &start, NBTC, NER);
+	pr_info("Shared SRAM at %pa, %zu BTC + %zu ER counters%s\n", &start, NBTC, NER,
+		lps0_registered ? ", LPS0 window" : "");
 	return 0;
 
 err_unmap:
@@ -430,6 +475,8 @@ err_put:
 static void __exit pmc_blockers_exit(void)
 {
 	debugfs_remove_recursive(dbg_dir);
+	if (lps0_registered)
+		acpi_unregister_lps0_dev(&pmc_blockers_lps0_ops);
 	unregister_pm_notifier(&pmc_blockers_pm_nb);
 	iounmap(ssram);
 	pci_write_config_word(ssram_pdev, PCI_COMMAND, ssram_cmd_saved);
