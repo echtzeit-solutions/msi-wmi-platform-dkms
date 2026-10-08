@@ -54,6 +54,8 @@
 #define PWRM_LEN		0x2000
 #define PWRM_ER_CAP		0x1818	/* bit 2: energy reporting supported */
 #define PWRM_ER_CTL		0x1048	/* bit 1: energy reporting enable */
+#define PWRM_LPM_LATCH		0x1c3c	/* 6 status words latched at C10 entry */
+#define LPM_WORDS		6
 
 #define TRACE_OFF		0x3c00
 #define TRACE_DWORDS		0x80
@@ -83,6 +85,8 @@ static DEFINE_MUTEX(snap_lock);
 static u32 pre_btc[NBTC], pre_er[NER];
 static u32 delta_btc[NBTC], delta_er[NER];
 static bool have_pre, have_delta;
+static void __iomem *pwrm;
+static u32 lpm_latch[LPM_WORDS];
 static bool have_trace;
 static bool in_lps0;		/* LPS0 hooks own the current snapshot */
 
@@ -136,6 +140,10 @@ static int last_suspend_show(struct seq_file *s, void *unused)
 		seq_puts(s, "no suspend recorded yet\n");
 		return 0;
 	}
+	seq_puts(s, "LPM status latched at last C10 entry (clk pg d3 vnn vnn_misc signal):");
+	for (i = 0; i < LPM_WORDS; i++)
+		seq_printf(s, " %08x", lpm_latch[i]);
+	seq_putc(s, '\n');
 	for (i = 0; i < NBTC; i++)
 		if (delta_btc[i])
 			show_ctr(s, &adlp_btc_ctrs[i], delta_btc[i], BTC_TICKS_PER_SEC);
@@ -325,6 +333,9 @@ static void snap_post(void)
 
 	if (!have_pre)
 		return;
+	/* latched at the last C10 entry: in the LPS0 window that is during sleep */
+	for (i = 0; pwrm && i < LPM_WORDS; i++)
+		lpm_latch[i] = readl(pwrm + PWRM_LPM_LATCH + 4 * i);
 	snapshot(btc, er);
 	trace_read(post_trace);
 	for (i = 0; i < NBTC; i++)	/* u32 subtraction handles wrap */
@@ -381,24 +392,24 @@ static struct notifier_block pmc_blockers_pm_nb = {
 
 static int enable_energy_reporting(void)
 {
-	void __iomem *pwrm;
+	void __iomem *base;
 	int ret = 0;
 	u32 v;
 
-	pwrm = ioremap(PWRM_BASE, PWRM_LEN);
-	if (!pwrm)
+	base = ioremap(PWRM_BASE, PWRM_LEN);
+	if (!base)
 		return -ENOMEM;
-	if (!(readl(pwrm + PWRM_ER_CAP) & BIT(2))) {
+	if (!(readl(base + PWRM_ER_CAP) & BIT(2))) {
 		pr_warn("energy reporting not supported (PWRM+%#x=%#x)\n",
-			PWRM_ER_CAP, readl(pwrm + PWRM_ER_CAP));
+			PWRM_ER_CAP, readl(base + PWRM_ER_CAP));
 		ret = -ENODEV;
 	} else {
-		v = readl(pwrm + PWRM_ER_CTL);
-		writel(v | BIT(1), pwrm + PWRM_ER_CTL);
+		v = readl(base + PWRM_ER_CTL);
+		writel(v | BIT(1), base + PWRM_ER_CTL);
 		pr_info("energy reporting enabled (PWRM+%#x %#x -> %#x)\n",
-			PWRM_ER_CTL, v, readl(pwrm + PWRM_ER_CTL));
+			PWRM_ER_CTL, v, readl(base + PWRM_ER_CTL));
 	}
-	iounmap(pwrm);
+	iounmap(base);
 	return ret;
 }
 
@@ -444,6 +455,7 @@ static int __init pmc_blockers_init(void)
 
 	if (enable_er)
 		enable_energy_reporting();
+	pwrm = ioremap(PWRM_BASE, PWRM_LEN);
 
 	ret = register_pm_notifier(&pmc_blockers_pm_nb);
 	if (ret)
@@ -463,6 +475,8 @@ static int __init pmc_blockers_init(void)
 	return 0;
 
 err_unmap:
+	if (pwrm)
+		iounmap(pwrm);
 	iounmap(ssram);
 err_cmd:
 	if (cmd != ssram_cmd_saved)
@@ -478,6 +492,8 @@ static void __exit pmc_blockers_exit(void)
 	if (lps0_registered)
 		acpi_unregister_lps0_dev(&pmc_blockers_lps0_ops);
 	unregister_pm_notifier(&pmc_blockers_pm_nb);
+	if (pwrm)
+		iounmap(pwrm);
 	iounmap(ssram);
 	pci_write_config_word(ssram_pdev, PCI_COMMAND, ssram_cmd_saved);
 	pci_dev_put(ssram_pdev);
