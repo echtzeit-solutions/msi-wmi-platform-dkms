@@ -1,0 +1,49 @@
+From: Florian Hänel <florian.haenel@echtzeit.solutions>
+To: Rafael J. Wysocki <rafael@kernel.org>, Alexandre Belloni <alexandre.belloni@bootlin.com>
+Cc: David E. Box <david.e.box@linux.intel.com>, x86@kernel.org, linux-acpi@vger.kernel.org, linux-rtc@vger.kernel.org, platform-driver-x86@vger.kernel.org, linux-kernel@vger.kernel.org
+Subject: x86/rtc: CMOS RTC alarm keeps Alder Lake-P out of S0ix
+
+On an MSI MS-16V5 (i7-12xxxH, PCH 0x51xx, BIOS E16V5IMS.10F) s2idle
+never reaches S0ix while a CMOS RTC alarm is armed. Windows on the same
+machine reaches S0i3.
+
+The firmware selects between the legacy RTC and the AWAC with one
+setup variable; here PNP0B00 _STA returns 0 and ACPI000E is present.
+The PNP0B00 device is therefore not enumerated, and add_rtc_cmos()
+registers the fallback rtc_cmos device anyway (FADT boot flags do not
+set ACPI_FADT_NO_CMOS_RTC). rtc_cmos becomes rtc0, and alarmtimer arms
+its alarm on every suspend while any *_ALARM timer is pending
+(systemd suspend-then-hibernate, KDE PowerDevil), as does rtcwake.
+
+With the alarm armed and the ACPI RTC fixed event enabled, the PCH
+keeps clock partition 2 requested: LPM clock source status bits 1 and
+9 (AON3_OFF/AON3_SPL_OFF in the newer maps) stay 0 and SLP_S0# never
+asserts. 40 s s2idle, pmc_core residency and the BTC counters in the
+PMC shared SRAM:
+
+  wake source                         CLK2 blocked   S0i3.0
+  CMOS alarm (rtcwake)                ~31 s (100%)   0
+  TAD timer, CMOS alarm not armed     0.38 s         33.8 s
+  TAD timer, CMOS alarm armed later   ~31 s (100%)   0
+  CMOS alarm, AIE and RTC_EN cleared
+    after alarmtimer armed it         0.37 s         34.0 s
+
+Clearing only AIE was not enough; disabling ACPI_EVENT_RTC as well was.
+
+Booting with initcall_blacklist=cmos_init and the TAD as rtc0 avoids
+the problem (the TAD RTC series posted separately fixes the issues
+found doing that).
+
+Possible fixes:
+
+ - do not register the fallback CMOS RTC when the firmware describes
+   PNP0B0x but disables it, at least when an enabled ACPI000E is
+   present;
+ - or let alarmtimer prefer the TAD over rtc_cmos for wakeups;
+ - or keep ACPI_EVENT_RTC disabled across s2idle when it is not needed
+   for the wakeup (it is not, if another wake source is armed).
+
+Which direction would you prefer?
+
+Thanks,
+Florian

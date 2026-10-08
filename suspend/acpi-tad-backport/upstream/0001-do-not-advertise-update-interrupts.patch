@@ -1,0 +1,43 @@
+From: Florian Hänel <florian.haenel@echtzeit.solutions>
+To: Rafael J. Wysocki <rafael@kernel.org>
+Cc: Alexandre Belloni <alexandre.belloni@bootlin.com>, linux-acpi@vger.kernel.org, linux-rtc@vger.kernel.org, linux-kernel@vger.kernel.org
+Subject: [PATCH 1/4] ACPI: TAD: RTC: Do not advertise update interrupts
+
+The RTC core sets RTC_FEATURE_UPDATE_INTERRUPT for every device and
+emulates update interrupts with the alarm. The TAD has no update
+interrupt and the driver never calls rtc_update_irq(), so RTC_UIE_ON
+users never get an event: hwclock -r on the TAD RTC blocks, and after
+it is killed rtc_timer_do_work() keeps re-evaluating _GRT with the ops
+lock held, so removing the driver hangs.
+
+Nothing in _GCP describes runtime alarm events, so clear the feature
+unconditionally. While at it, mark the alarm as wakeup-only, which is
+what it is.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Florian Hänel <florian.haenel@echtzeit.solutions>
+---
+ drivers/acpi/acpi_tad.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/acpi/acpi_tad.c b/drivers/acpi/acpi_tad.c
+index 45459a4..63591b1 100644
+--- a/drivers/acpi/acpi_tad.c
++++ b/drivers/acpi/acpi_tad.c
+@@ -785,6 +785,16 @@ static void acpi_tad_register_rtc(struct device *dev, unsigned long long caps)
+ 
+ 	if (!(caps & ACPI_TAD_AC_WAKE))
+ 		clear_bit(RTC_FEATURE_ALARM, rtc->features);
++	else
++		set_bit(RTC_FEATURE_ALARM_WAKEUP_ONLY, rtc->features);
++
++	/*
++	 * The TAD has no update interrupt and does not signal alarm expiry
++	 * to the OS, so the RTC core cannot emulate update interrupts with
++	 * alarms either: RTC_UIE_ON users such as hwclock would block forever
++	 * and rtc_timer_do_work() would spin holding the ops lock.
++	 */
++	clear_bit(RTC_FEATURE_UPDATE_INTERRUPT, rtc->features);
+ 
+ 	devm_rtc_register_device(rtc);
+ }

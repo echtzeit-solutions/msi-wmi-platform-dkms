@@ -1,0 +1,48 @@
+From: Florian Hänel <florian.haenel@echtzeit.solutions>
+To: Rafael J. Wysocki <rafael@kernel.org>
+Cc: Alexandre Belloni <alexandre.belloni@bootlin.com>, linux-acpi@vger.kernel.org, linux-rtc@vger.kernel.org, linux-kernel@vger.kernel.org
+Subject: [PATCH 2/4] ACPI: TAD: RTC: Disarm the wake timers in .alarm_irq_enable()
+
+When the last RTC timer is removed (e.g. by alarmtimer on resume), the
+RTC core disables the alarm with ->alarm_irq_enable(dev, 0). The driver
+has no such callback, so the AC and DC timers stay armed and can wake
+the system up later.
+
+Implement it by disabling both timers. Arming is still done in
+->set_alarm().
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Florian Hänel <florian.haenel@echtzeit.solutions>
+---
+ drivers/acpi/acpi_tad.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/acpi/acpi_tad.c b/drivers/acpi/acpi_tad.c
+index 63591b1..3f2f740 100644
+--- a/drivers/acpi/acpi_tad.c
++++ b/drivers/acpi/acpi_tad.c
+@@ -763,7 +763,24 @@ static int acpi_tad_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *t)
+ 	return 0;
+ }
+ 
++/*
++ * The RTC core calls this with enabled == 0 when it removes its last alarm
++ * (e.g. alarmtimer cancelling its timer on resume): disarm the wake timers
++ * instead of leaving them armed.  Arming is done by acpi_tad_rtc_set_alarm().
++ */
++static int acpi_tad_rtc_alarm_irq_enable(struct device *dev,
++					 unsigned int enabled)
++{
++	struct rtc_wkalrm t = { .enabled = 0 };
++
++	if (enabled)
++		return 0;
++
++	return acpi_tad_rtc_set_alarm(dev, &t);
++}
++
+ static const struct rtc_class_ops acpi_tad_rtc_ops = {
++	.alarm_irq_enable = acpi_tad_rtc_alarm_irq_enable,
+ 	.read_time = acpi_tad_rtc_read_time,
+ 	.set_time = acpi_tad_rtc_set_time,
+ 	.set_alarm = acpi_tad_rtc_set_alarm,

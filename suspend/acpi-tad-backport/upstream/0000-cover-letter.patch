@@ -1,0 +1,34 @@
+From: Florian Hänel <florian.haenel@echtzeit.solutions>
+To: Rafael J. Wysocki <rafael@kernel.org>
+Cc: Alexandre Belloni <alexandre.belloni@bootlin.com>, linux-acpi@vger.kernel.org, linux-rtc@vger.kernel.org, linux-kernel@vger.kernel.org
+Subject: [PATCH 0/4] ACPI: TAD: RTC: Fixes for the RTC class interface
+
+On an Alder Lake-P laptop (MSI MS-16V5, BIOS E16V5IMS.10F) the firmware
+disables the CMOS RTC (PNP0B00 _STA returns 0) and exposes the TAD
+(AWAC) instead. Using the TAD RTC as rtc0 there showed four problems:
+
+ 1/4  hwclock blocks on RTC_UIE_ON, then rtc_timer_do_work() spins
+ 2/4  the wake timers stay armed after the RTC core disables the alarm
+ 3/4  alarms expiring while running are never reported
+ 4/4  setting the time shifts a pending alarm
+
+[TODO: run these before sending, then drop this marker]
+Tested on top of a3df8bbe0a70 ("ACPI: TAD: Add locking around AML
+evaluations") as an out-of-tree module on 7.0: hwclock -r, wakealarm
+while running, rtcwake with s2idle, hwclock --systohc with an alarm
+pending.
+
+Why this machine uses the TAD at all is a separate problem, reported
+in "x86/rtc: CMOS RTC alarm keeps Alder Lake-P out of S0ix".
+
+Florian Hänel (4):
+  ACPI: TAD: RTC: Do not advertise update interrupts
+  ACPI: TAD: RTC: Disarm the wake timers in .alarm_irq_enable()
+  ACPI: TAD: RTC: Report alarms that expire while running
+  ACPI: TAD: RTC: Keep the alarm time across ->set_time()
+
+ drivers/acpi/acpi_tad.c | 138 +++++++++++++++++-
+ 1 file changed, 136 insertions(+), 2 deletions(-)
+
+-- 
+2.x

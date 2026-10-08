@@ -1,0 +1,61 @@
+From: Florian Hänel <florian.haenel@echtzeit.solutions>
+To: Rafael J. Wysocki <rafael@kernel.org>
+Cc: Alexandre Belloni <alexandre.belloni@bootlin.com>, linux-acpi@vger.kernel.org, linux-rtc@vger.kernel.org, linux-kernel@vger.kernel.org
+Subject: [PATCH 4/4] ACPI: TAD: RTC: Keep the alarm time across ->set_time()
+
+_STV takes the number of seconds until expiry, so the absolute alarm
+time moves with every _SRT, e.g. when the RTC is synced to NTP time.
+
+Reprogram a pending alarm after setting the time, or report it right
+away if it has become due.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Florian Hänel <florian.haenel@echtzeit.solutions>
+---
+ drivers/acpi/acpi_tad.c | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/acpi/acpi_tad.c b/drivers/acpi/acpi_tad.c
+index 57d2f8d..7c6b97c 100644
+--- a/drivers/acpi/acpi_tad.c
++++ b/drivers/acpi/acpi_tad.c
+@@ -644,9 +644,14 @@ static void acpi_tad_rt_to_tm(struct acpi_tad_rt *rt, struct rtc_time *tm)
+ 	tm->tm_isdst = rt->daylight == ACPI_TAD_TIME_ISDST;
+ }
+ 
++static int acpi_tad_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *t);
++
+ static int acpi_tad_rtc_set_time(struct device *dev, struct rtc_time *tm)
+ {
++	struct acpi_tad_driver_data *dd = dev_get_drvdata(dev);
++	struct rtc_wkalrm t = { .enabled = 1 };
+ 	struct acpi_tad_rt rt;
++	int ret;
+ 
+ 	rt.year = tm->tm_year + 1900;
+ 	rt.month = tm->tm_mon + 1;
+@@ -657,7 +662,23 @@ static int acpi_tad_rtc_set_time(struct device *dev, struct rtc_time *tm)
+ 	rt.tz = ACPI_TAD_TZ_UNSPEC;
+ 	rt.daylight = ACPI_TAD_TIME_ISDST * !!tm->tm_isdst;
+ 
+-	return acpi_tad_set_real_time(dev, &rt);
++	ret = acpi_tad_set_real_time(dev, &rt);
++	if (ret || !dd->alarm_armed)
++		return ret;
++
++	/*
++	 * The wake timers count seconds from the time they were programmed,
++	 * so reprogram them to keep the alarm at its absolute time.  If it is
++	 * due already under the new time, report it now.
++	 */
++	rtc_time64_to_tm(dd->alarm, &t.time);
++	if (acpi_tad_rtc_set_alarm(dev, &t)) {
++		t.enabled = 0;
++		acpi_tad_rtc_set_alarm(dev, &t);
++		rtc_update_irq(dd->rtc, 1, RTC_AF | RTC_IRQF);
++	}
++
++	return 0;
+ }
+ 
+ static int acpi_tad_rtc_read_time(struct device *dev, struct rtc_time *tm)
