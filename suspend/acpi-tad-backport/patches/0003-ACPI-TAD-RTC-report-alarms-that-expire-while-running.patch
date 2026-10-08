@@ -1,0 +1,152 @@
+--- a/acpi_tad.c
++++ b/acpi_tad.c
+@@ -32,6 +32,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/rtc.h>
+ #include <linux/suspend.h>
++#include <linux/workqueue.h>
+ 
+ MODULE_DESCRIPTION("ACPI Time and Alarm (TAD) Device Driver");
+ MODULE_LICENSE("GPL v2");
+@@ -61,6 +62,13 @@
+ 
+ struct acpi_tad_driver_data {
+ 	u32 capabilities;
++#ifdef CONFIG_RTC_CLASS
++	struct device *dev;
++	struct rtc_device *rtc;
++	struct delayed_work alarm_work;
++	time64_t alarm;		/* absolute alarm time, valid if alarm_armed */
++	bool alarm_armed;	/* protected by the RTC ops lock */
++#endif
+ };
+ 
+ struct acpi_tad_rt {
+@@ -712,10 +720,77 @@
+ 		}
+ 	}
+ 
++	/*
++	 * The wake timers only wake the system up from sleep, so also run a
++	 * work item at the alarm time to report the alarm if it expires while
++	 * the system is running.
++	 */
++	dd->alarm_armed = t->enabled;
++	if (t->enabled) {
++		dd->alarm = rtc_tm_to_time64(&t->time);
++		mod_delayed_work(system_wq, &dd->alarm_work,
++				 secs_to_jiffies(value));
++	} else {
++		cancel_delayed_work(&dd->alarm_work);
++	}
++
+ 	/* Assume success if the alarm is being disabled. */
+ 	return 0;
+ }
+ 
++static void acpi_tad_rtc_alarm_work(struct work_struct *work)
++{
++	struct acpi_tad_driver_data *dd =
++		container_of(to_delayed_work(work), struct acpi_tad_driver_data,
++			     alarm_work);
++	struct rtc_time tm_now;
++	struct acpi_tad_rt rt;
++	s64 left;
++
++	scoped_guard(mutex, &dd->rtc->ops_lock) {
++		if (!dd->alarm_armed)
++			return;
++
++		if (acpi_tad_get_real_time(dd->dev, &rt)) {
++			mod_delayed_work(system_wq, &dd->alarm_work, HZ);
++			return;
++		}
++
++		acpi_tad_rt_to_tm(&rt, &tm_now);
++
++		/* jiffies may run ahead of the TAD clock */
++		left = dd->alarm - rtc_tm_to_time64(&tm_now);
++		if (left > 0) {
++			mod_delayed_work(system_wq, &dd->alarm_work,
++					 secs_to_jiffies(left));
++			return;
++		}
++
++		/* The wake timers disarm themselves on expiry. */
++		dd->alarm_armed = false;
++	}
++
++	rtc_update_irq(dd->rtc, 1, RTC_AF | RTC_IRQF);
++}
++
++static void acpi_tad_rtc_notify(acpi_handle handle, u32 event, void *data)
++{
++	struct acpi_tad_driver_data *dd = data;
++
++	/* Firmware may also signal timer expiry with a Device Wake notify. */
++	if (event == ACPI_NOTIFY_DEVICE_WAKE)
++		mod_delayed_work(system_wq, &dd->alarm_work, 0);
++}
++
++static void acpi_tad_rtc_cleanup(void *data)
++{
++	struct acpi_tad_driver_data *dd = data;
++
++	acpi_remove_notify_handler(ACPI_HANDLE(dd->dev), ACPI_SYSTEM_NOTIFY,
++				   acpi_tad_rtc_notify);
++	cancel_delayed_work_sync(&dd->alarm_work);
++}
++
+ static int acpi_tad_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *t)
+ {
+ 	unsigned long long retval;
+@@ -789,12 +864,17 @@
+ 
+ static void acpi_tad_register_rtc(struct device *dev, unsigned long long caps)
+ {
++	struct acpi_tad_driver_data *dd = dev_get_drvdata(dev);
+ 	struct rtc_device *rtc;
+ 
+ 	rtc = devm_rtc_allocate_device(dev);
+ 	if (IS_ERR(rtc))
+ 		return;
+ 
++	dd->dev = dev;
++	dd->rtc = rtc;
++	INIT_DELAYED_WORK(&dd->alarm_work, acpi_tad_rtc_alarm_work);
++
+ 	rtc->range_min = mktime64(1900,  1,  1,  0,  0,  0);
+ 	rtc->range_max = mktime64(9999, 12, 31, 23, 59, 59);
+ 
+@@ -802,18 +882,24 @@
+ 
+ 	if (!(caps & ACPI_TAD_AC_WAKE))
+ 		clear_bit(RTC_FEATURE_ALARM, rtc->features);
+-	else
+-		set_bit(RTC_FEATURE_ALARM_WAKEUP_ONLY, rtc->features);
+ 
+ 	/*
+-	 * The TAD has no update interrupt and does not signal alarm expiry
+-	 * to the OS, so the RTC core cannot emulate update interrupts with
+-	 * alarms either: RTC_UIE_ON users such as hwclock would block forever
+-	 * and rtc_timer_do_work() would spin holding the ops lock.
++	 * The TAD has no update interrupt, and alarm expiry is only reported
++	 * with the coarse work item above, so do not let the RTC core emulate
++	 * update interrupts with alarms (RTC_UIE_ON users such as hwclock poll
++	 * the time instead).
+ 	 */
+ 	clear_bit(RTC_FEATURE_UPDATE_INTERRUPT, rtc->features);
+ 
+-	devm_rtc_register_device(rtc);
++	if (devm_rtc_register_device(rtc) || !(caps & ACPI_TAD_AC_WAKE))
++		return;
++
++	/* Runs before the RTC class device is unregistered (devres LIFO). */
++	if (devm_add_action_or_reset(dev, acpi_tad_rtc_cleanup, dd))
++		return;
++
++	acpi_install_notify_handler(ACPI_HANDLE(dev), ACPI_SYSTEM_NOTIFY,
++				    acpi_tad_rtc_notify, dd);
+ }
+ #else /* !CONFIG_RTC_CLASS */
+ static inline void acpi_tad_register_rtc(struct device *dev,

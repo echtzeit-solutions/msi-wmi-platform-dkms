@@ -1,0 +1,42 @@
+--- a/acpi_tad.c
++++ b/acpi_tad.c
+@@ -644,9 +644,14 @@
+ 	tm->tm_isdst = rt->daylight == ACPI_TAD_TIME_ISDST;
+ }
+ 
++static int acpi_tad_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *t);
++
+ static int acpi_tad_rtc_set_time(struct device *dev, struct rtc_time *tm)
+ {
++	struct acpi_tad_driver_data *dd = dev_get_drvdata(dev);
++	struct rtc_wkalrm t = { .enabled = 1 };
+ 	struct acpi_tad_rt rt;
++	int ret;
+ 
+ 	rt.year = tm->tm_year + 1900;
+ 	rt.month = tm->tm_mon + 1;
+@@ -657,7 +662,23 @@
+ 	rt.tz = ACPI_TAD_TZ_UNSPEC;
+ 	rt.daylight = ACPI_TAD_TIME_ISDST * !!tm->tm_isdst;
+ 
+-	return acpi_tad_set_real_time(dev, &rt);
++	ret = acpi_tad_set_real_time(dev, &rt);
++	if (ret || !dd->alarm_armed)
++		return ret;
++
++	/*
++	 * The wake timers count seconds from the time they were programmed,
++	 * so reprogram them to keep the alarm at its absolute time.  If it is
++	 * due already under the new time, report it now.
++	 */
++	rtc_time64_to_tm(dd->alarm, &t.time);
++	if (acpi_tad_rtc_set_alarm(dev, &t)) {
++		t.enabled = 0;
++		acpi_tad_rtc_set_alarm(dev, &t);
++		rtc_update_irq(dd->rtc, 1, RTC_AF | RTC_IRQF);
++	}
++
++	return 0;
+ }
+ 
+ static int acpi_tad_rtc_read_time(struct device *dev, struct rtc_time *tm)

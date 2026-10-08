@@ -1,15 +1,16 @@
 --- a/acpi_tad.c
 +++ b/acpi_tad.c
-@@ -763,7 +763,23 @@
+@@ -763,7 +763,24 @@
  	return 0;
  }
  
 +/*
-+ * Called by the RTC core when its last alarm is removed (e.g. alarmtimer
-+ * cancelling its timer on resume): disarm the wake timers instead of leaving
-+ * them armed. Enabling is done by acpi_tad_rtc_set_alarm().
++ * The RTC core calls this with enabled == 0 when it removes its last alarm
++ * (e.g. alarmtimer cancelling its timer on resume): disarm the wake timers
++ * instead of leaving them armed.  Arming is done by acpi_tad_rtc_set_alarm().
 + */
-+static int acpi_tad_rtc_alarm_irq_enable(struct device *dev, unsigned int enabled)
++static int acpi_tad_rtc_alarm_irq_enable(struct device *dev,
++					 unsigned int enabled)
 +{
 +	struct rtc_wkalrm t = { .enabled = 0 };
 +

@@ -1,16 +1,19 @@
 --- a/acpi_tad.c
 +++ b/acpi_tad.c
-@@ -786,6 +786,13 @@
+@@ -785,6 +785,16 @@
+ 
  	if (!(caps & ACPI_TAD_AC_WAKE))
  		clear_bit(RTC_FEATURE_ALARM, rtc->features);
- 
++	else
++		set_bit(RTC_FEATURE_ALARM_WAKEUP_ONLY, rtc->features);
++
 +	/*
-+	 * The TAD does not signal alarm expiry to the OS (only system wakeup),
-+	 * so the RTC core cannot emulate update interrupts with alarms; with
-+	 * this bit set, RTC_UIE_ON readers such as hwclock block forever.
++	 * The TAD has no update interrupt and does not signal alarm expiry
++	 * to the OS, so the RTC core cannot emulate update interrupts with
++	 * alarms either: RTC_UIE_ON users such as hwclock would block forever
++	 * and rtc_timer_do_work() would spin holding the ops lock.
 +	 */
 +	clear_bit(RTC_FEATURE_UPDATE_INTERRUPT, rtc->features);
-+
+ 
  	devm_rtc_register_device(rtc);
  }
- #else /* !CONFIG_RTC_CLASS */
