@@ -16,6 +16,7 @@ MS-16V5 blocks S0ix (see `../rtc-awac/README.md` for the measurements).
 | 0002 alarm_irq_enable disarms the wake timers | Without the op, the RTC core's "last alarm removed" path (alarmtimer cancelling its timer on resume) cannot disarm the AWAC, which stays armed and can wake the system later. |
 | 0003 report alarms that expire while running | The AWAC GPE fires only as a wake event (measured on MS-16V5: no GPE 0x72 in S0), so a delayed work item at the alarm time calls `rtc_update_irq()`. `Notify(TAD, 0x02)` (system notify, if the firmware sends it from the GPE method) triggers it early. After a wake from s2idle the work is overdue and reports the alarm right after resume. Drops `ALARM_WAKEUP_ONLY` again. |
 | 0004 keep the alarm time across set_time | `_STV` takes seconds from now, so after `_SRT` (hwclock, the kernel's 11-minute NTP RTC sync) a pending alarm would shift by the clock correction. Reprograms it at its absolute time, or reports it if it is due under the new time. |
+| 0005 (7.0 only, not for upstream) install the SystemCMOS handler | The AWAC's `_GRT`/`_SRT` access the CMOS through a SystemCMOS region. 7.0 installs that handler only for the CMOS RTC device, which is disabled here, so with `rtc_cmos` kept out every TAD access failed ("No handler for Region [RTCM]", `rtc0` I/O errors, `hctosys` failed). From 7.1, `drivers/acpi/x86/cmos_rtc.c` does it for ACPI000E itself. |
 
 Neither upstream nor this handles the expired-timer wake policy (`_STP`) on the RTC path; both arm
 the AC and DC timers to the same value.
