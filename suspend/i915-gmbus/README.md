@@ -15,7 +15,8 @@ Found with `suspend/reboot-loop/s0ix-cycles` (`-a regs,ddc=N:M,regs`); see bead 
 Test on the 7.3 build (`~/src-laptop/linux-upstream`, branch `gmbus-unused`):
 
 ```bash
-make -j$(nproc) M=drivers/gpu/drm/i915 modules      # in linux-upstream
+make KERNELRELEASE=7.3.0-rc6-s0ix-s0ix modules_prepare     # in linux-upstream
+make -j$(nproc) KERNELRELEASE=7.3.0-rc6-s0ix-s0ix M=drivers/gpu/drm/i915 modules
 sudo ./install.sh                                    # updates/i915.ko + initramfs
 sudo ./install.sh remove                             # back to the stock module
 ```
