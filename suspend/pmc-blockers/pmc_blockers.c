@@ -56,6 +56,8 @@
 #define PWRM_ER_CTL		0x1048	/* bit 1: energy reporting enable */
 #define PWRM_LPM_LATCH		0x1c3c	/* 6 status words latched at C10 entry */
 #define LPM_WORDS		6
+#define PWRM_PPFEAR		0x1d90	/* IP power-gating status, 1 = gated */
+#define PPFEAR_WORDS		4
 
 #define TRACE_OFF		0x3c00
 #define TRACE_DWORDS		0x80
@@ -87,6 +89,7 @@ static u32 delta_btc[NBTC], delta_er[NER];
 static bool have_pre, have_delta;
 static void __iomem *pwrm;
 static u32 lpm_latch[LPM_WORDS];
+static u32 ppfear_pre[PPFEAR_WORDS];
 static bool have_trace;
 static bool in_lps0;		/* LPS0 hooks own the current snapshot */
 
@@ -140,6 +143,10 @@ static int last_suspend_show(struct seq_file *s, void *unused)
 		seq_puts(s, "no suspend recorded yet\n");
 		return 0;
 	}
+	seq_puts(s, "PPFEAR at suspend entry:");
+	for (i = 0; i < PPFEAR_WORDS; i++)
+		seq_printf(s, " %08x", ppfear_pre[i]);
+	seq_putc(s, '\n');
 	seq_puts(s, "LPM status latched at last C10 entry (clk pg d3 vnn vnn_misc signal):");
 	for (i = 0; i < LPM_WORDS; i++)
 		seq_printf(s, " %08x", lpm_latch[i]);
@@ -321,6 +328,10 @@ DEFINE_SHOW_ATTRIBUTE(last_suspend_trace);
 /* callers hold snap_lock */
 static void snap_pre(void)
 {
+	unsigned int i;
+
+	for (i = 0; pwrm && i < PPFEAR_WORDS; i++)
+		ppfear_pre[i] = readl(pwrm + PWRM_PPFEAR + 4 * i);
 	snapshot(pre_btc, pre_er);
 	trace_read(pre_trace);
 	have_pre = true;
