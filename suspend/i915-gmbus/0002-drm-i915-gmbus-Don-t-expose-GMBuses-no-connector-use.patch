@@ -1,0 +1,124 @@
+From 4c420fb172c1f7dc0f8205820a9dd6e16e7d6177 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Fri, 9 Oct 2026 23:27:58 +0200
+Subject: [PATCH 2/2] drm/i915/gmbus: Don't expose GMBuses no connector uses
+
+On an MSI MS-16V5 (ADL-P, no HDMI connector on the iGPU) one EDID
+probe from userspace on the "i915 gmbus dpa/dpb/dpc" adapters is enough
+to block S0ix until the next reboot. KDE powerdevil's libddcutil does
+exactly that at login when the i2c-dev nodes are user accessible.
+
+The firmware configures the DDC pads of all those pins as GPIOs, so the
+transfer never completes. Afterwards GMBUS2 reads INUSE|ACTIVE (0x8200
+or 0x8a00) and GMBUS1 still holds the armed write cycle. Neither
+GMBUS_SW_CLR_INT nor a STOP cycle on any pin clears ACTIVE. In s2idle
+the PMC then reports the PCH display unit as not idle for most of the
+suspend and SLP_S0 is never asserted:
+
+  before probe: S0ix in 12/12 cycles
+  after probe:  S0ix in 0/9 cycles, PCH_UNIT_NOT_IDLE for 78-92% of each
+
+Reading the panel EDID over AUX A does not have this effect.
+
+On ICP and later PCHs GMBUS is only used for HDMI DDC, so after the
+outputs are set up unregister every GMBUS adapter that no connector
+uses as its DDC bus. Earlier PCHs keep all adapters: SDVO and DVO use
+GMBUS to talk to the encoder chip, not as a connector DDC bus.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01K5N3TgcjAjsy9rH6hrR4SG
+---
+ .../drm/i915/display/intel_display_driver.c   |  2 +
+ drivers/gpu/drm/i915/display/intel_gmbus.c    | 50 +++++++++++++++++++
+ drivers/gpu/drm/i915/display/intel_gmbus.h    |  1 +
+ 3 files changed, 53 insertions(+)
+
+diff --git a/drivers/gpu/drm/i915/display/intel_display_driver.c b/drivers/gpu/drm/i915/display/intel_display_driver.c
+index 70d112fd4..6f964a04c 100644
+--- a/drivers/gpu/drm/i915/display/intel_display_driver.c
++++ b/drivers/gpu/drm/i915/display/intel_display_driver.c
+@@ -491,6 +491,8 @@ int intel_display_driver_probe_nogem(struct intel_display *display)
+ 
+ 	intel_setup_outputs(display);
+ 
++	intel_gmbus_unregister_unused(display);
++
+ 	ret = intel_dp_tunnel_mgr_init(display);
+ 	if (ret)
+ 		goto err_hdcp;
+diff --git a/drivers/gpu/drm/i915/display/intel_gmbus.c b/drivers/gpu/drm/i915/display/intel_gmbus.c
+index 2781cc855..5546a5c84 100644
+--- a/drivers/gpu/drm/i915/display/intel_gmbus.c
++++ b/drivers/gpu/drm/i915/display/intel_gmbus.c
+@@ -1048,6 +1048,56 @@ void intel_gmbus_teardown(struct intel_display *display)
+ 	}
+ }
+ 
++/**
++ * intel_gmbus_unregister_unused - remove GMBuses no connector uses
++ * @display: display device
++ *
++ * On ICP and later PCHs GMBUS is only used for HDMI DDC. The pads of a pin
++ * without an HDMI port may be configured as GPIOs by the firmware; a transfer
++ * on such a pin never completes and leaves GMBUS active, which keeps the PCH
++ * display unit from idling and blocks S0ix until the next reboot. Since
++ * nothing in the driver uses those adapters, don't expose them to userspace
++ * (ddcutil, i2c scanners) either.
++ *
++ * Call after all outputs have been set up.
++ */
++void intel_gmbus_unregister_unused(struct intel_display *display)
++{
++	struct drm_connector_list_iter conn_iter;
++	struct drm_connector *connector;
++	unsigned long used = 0;
++	unsigned int pin;
++
++	if (INTEL_PCH_TYPE(display) < PCH_ICP)
++		return;
++
++	drm_connector_list_iter_begin(display->drm, &conn_iter);
++	drm_for_each_connector_iter(connector, &conn_iter) {
++		for (pin = 0; pin < ARRAY_SIZE(display->gmbus.bus); pin++) {
++			struct intel_gmbus *bus = display->gmbus.bus[pin];
++
++			if (bus && connector->ddc == &bus->adapter)
++				used |= BIT(pin);
++		}
++	}
++	drm_connector_list_iter_end(&conn_iter);
++
++	for (pin = 0; pin < ARRAY_SIZE(display->gmbus.bus); pin++) {
++		struct intel_gmbus *bus = display->gmbus.bus[pin];
++
++		if (!bus || used & BIT(pin))
++			continue;
++
++		drm_dbg_kms(display->drm, "GMBUS [%s] not used by any connector, removing\n",
++			    bus->adapter.name);
++
++		i2c_del_adapter(&bus->adapter);
++
++		kfree(bus);
++		display->gmbus.bus[pin] = NULL;
++	}
++}
++
+ void intel_gmbus_irq_handler(struct intel_display *display)
+ {
+ 	wake_up_all(&display->gmbus.wait_queue);
+diff --git a/drivers/gpu/drm/i915/display/intel_gmbus.h b/drivers/gpu/drm/i915/display/intel_gmbus.h
+index 5fdeab1aa..1ee56f1e2 100644
+--- a/drivers/gpu/drm/i915/display/intel_gmbus.h
++++ b/drivers/gpu/drm/i915/display/intel_gmbus.h
+@@ -36,6 +36,7 @@ struct intel_display;
+ 
+ int intel_gmbus_setup(struct intel_display *display);
+ void intel_gmbus_teardown(struct intel_display *display);
++void intel_gmbus_unregister_unused(struct intel_display *display);
+ bool intel_gmbus_is_valid_pin(struct intel_display *display, unsigned int pin);
+ int intel_gmbus_output_aksv(struct i2c_adapter *adapter);
+ 
+-- 
+2.53.0
+

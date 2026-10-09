@@ -1,0 +1,51 @@
+From 01e9277f51c41ed10f685db286ab4bd56f45eb6e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Fri, 9 Oct 2026 23:26:37 +0200
+Subject: [PATCH 1/2] drm/i915/gmbus: Use the Alder Lake-P pin table on ADL-P
+
+ADL-P picks gmbus_pins_icp, which registers GMBUS adapters for dpc, tc5
+and tc6. ADL-P only has DDI A, DDI B and TC1-4, which is also what
+adlp_ddc_pin_map in intel_bios.c translates VBT DDC pins to, so those
+three adapters cannot be backed by anything.
+
+Add an ADL-P table with dpa, dpb and tc1-tc4.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01K5N3TgcjAjsy9rH6hrR4SG
+---
+ drivers/gpu/drm/i915/display/intel_gmbus.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/gpu/drm/i915/display/intel_gmbus.c b/drivers/gpu/drm/i915/display/intel_gmbus.c
+index 60a70dea5..2781cc855 100644
+--- a/drivers/gpu/drm/i915/display/intel_gmbus.c
++++ b/drivers/gpu/drm/i915/display/intel_gmbus.c
+@@ -144,6 +144,15 @@ static const struct gmbus_pin gmbus_pins_dg2[] = {
+ 	[GMBUS_PIN_9_TC1] = { "tc1", GPIO_9 },
+ };
+ 
++static const struct gmbus_pin gmbus_pins_adlp[] = {
++	[GMBUS_PIN_1] = { "dpa", GPIO_1 },
++	[GMBUS_PIN_2] = { "dpb", GPIO_2 },
++	[GMBUS_PIN_9_TC1] = { "tc1", GPIO_9 },
++	[GMBUS_PIN_10_TC2] = { "tc2", GPIO_10 },
++	[GMBUS_PIN_11_TC3] = { "tc3", GPIO_11 },
++	[GMBUS_PIN_12_TC4] = { "tc4", GPIO_12 },
++};
++
+ static const struct gmbus_pin gmbus_pins_mtp[] = {
+ 	[GMBUS_PIN_1] = { "dpa", GPIO_1 },
+ 	[GMBUS_PIN_2] = { "dpb", GPIO_2 },
+@@ -165,6 +174,9 @@ static const struct gmbus_pin *get_gmbus_pin(struct intel_display *display,
+ 	if (INTEL_PCH_TYPE(display) >= PCH_MTL) {
+ 		pins = gmbus_pins_mtp;
+ 		size = ARRAY_SIZE(gmbus_pins_mtp);
++	} else if (display->platform.alderlake_p) {
++		pins = gmbus_pins_adlp;
++		size = ARRAY_SIZE(gmbus_pins_adlp);
+ 	} else if (INTEL_PCH_TYPE(display) >= PCH_DG2) {
+ 		pins = gmbus_pins_dg2;
+ 		size = ARRAY_SIZE(gmbus_pins_dg2);
+-- 
+2.53.0
+
