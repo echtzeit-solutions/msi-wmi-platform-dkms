@@ -2,11 +2,12 @@
 # sudo ./install.sh          install the rule and apply it (replugs the KLC's input device)
 # sudo ./install.sh remove
 set -e
-R=/etc/udev/rules.d/61-klc-no-input-poll.rules
+rm -f /etc/udev/rules.d/61-klc-no-input-poll.rules	# old name, ran before 70-power-switch.rules
+R=/etc/udev/rules.d/71-klc-no-input-poll.rules
 if [ "${1:-}" = remove ]; then
 	rm -f "$R"
 else
-	install -m 0644 "$(dirname "$0")/61-klc-no-input-poll.rules" "$R"
+	install -m 0644 "$(dirname "$0")/71-klc-no-input-poll.rules" "$R"
 fi
 udevadm control --reload
 # re-add the KLC so input consumers (logind, kwin) drop or pick up the device

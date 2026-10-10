@@ -26,7 +26,7 @@ LED power is outside RAPL and was not measured.
 
 ## Fix
 
-`61-klc-no-input-poll.rules` drops the `power-switch` tag and makes libinput ignore the input
+`71-klc-no-input-poll.rules` drops the `power-switch` tag and makes libinput ignore the input
 device, so nothing opens it, and sets `power/control=auto`. The device then autosuspends;
 OpenRGB still works through interface 1.0's hidraw node, which resumes it on access.
 
