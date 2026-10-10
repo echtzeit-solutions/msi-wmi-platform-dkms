@@ -1,0 +1,8 @@
+# SteelSeries KLC (USB 1038:113a), the per-key RGB lighting controller of the MS-16V5 keyboard.
+# Keystrokes come from the PS/2 keyboard; the KLC's HID key interface (1.1) is never used, but
+# its descriptor advertises power/sleep keys, so logind (power-switch tag) and kwin (libinput)
+# keep it open. usbhid then polls its 1 ms interrupt endpoint and the xHCI and USB2 PLL never
+# power down: ~0.9 W package power at idle. Nobody opens it with these rules, so the device can
+# autosuspend. OpenRGB uses the hidraw node of interface 1.0 and wakes the device when needed.
+SUBSYSTEM=="input", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="113a", TAG-="power-switch", ENV{LIBINPUT_IGNORE_DEVICE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1038", ATTR{idProduct}=="113a", ATTR{power/control}="auto"
