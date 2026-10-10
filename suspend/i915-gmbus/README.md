@@ -20,3 +20,19 @@ make -j$(nproc) KERNELRELEASE=7.3.0-rc6-s0ix-s0ix M=drivers/gpu/drm/i915 modules
 sudo ./install.sh                                    # updates/i915.ko + initramfs
 sudo ./install.sh remove                             # back to the stock module
 ```
+
+## DKMS for the Ubuntu 7.0 kernel
+
+`dkms/` builds i915 from Ubuntu's `linux-source-7.0.0` tarball with `patches/7.0.0/`
+(the same two changes, using 7.0's older `GMBUS_PIN_*_BXT`/`GPIOB` names) and installs it
+to `updates/dkms`. `build.sh` refuses to build when the linux-source package and the
+kernel have different ABI numbers (e.g. kernel `-39` while linux-source is still `-38`);
+DKMS then keeps the stock i915. After a kernel update, update `linux-source-7.0.0` too.
+
+```bash
+sudo ./install-dkms.sh                  # newest installed 7.0.0-*-generic, + initramfs
+sudo ./install-dkms.sh remove
+```
+
+Check after boot: `modinfo -n i915` points to `updates/dkms`, and no `i915 gmbus` name
+appears in `/sys/bus/i2c/devices/*/name`.

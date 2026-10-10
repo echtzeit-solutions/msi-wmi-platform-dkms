@@ -1,0 +1,106 @@
+--- a/drivers/gpu/drm/i915/display/intel_gmbus.c
++++ b/drivers/gpu/drm/i915/display/intel_gmbus.c
+@@ -140,6 +140,15 @@
+ 	[GMBUS_PIN_9_TC1_ICP] = { "tc1", GPIOJ },
+ };
+ 
++static const struct gmbus_pin gmbus_pins_adlp[] = {
++	[GMBUS_PIN_1_BXT] = { "dpa", GPIOB },
++	[GMBUS_PIN_2_BXT] = { "dpb", GPIOC },
++	[GMBUS_PIN_9_TC1_ICP] = { "tc1", GPIOJ },
++	[GMBUS_PIN_10_TC2_ICP] = { "tc2", GPIOK },
++	[GMBUS_PIN_11_TC3_ICP] = { "tc3", GPIOL },
++	[GMBUS_PIN_12_TC4_ICP] = { "tc4", GPIOM },
++};
++
+ static const struct gmbus_pin gmbus_pins_mtp[] = {
+ 	[GMBUS_PIN_1_BXT] = { "dpa", GPIOB },
+ 	[GMBUS_PIN_2_BXT] = { "dpb", GPIOC },
+@@ -161,6 +170,9 @@
+ 	if (INTEL_PCH_TYPE(display) >= PCH_MTL) {
+ 		pins = gmbus_pins_mtp;
+ 		size = ARRAY_SIZE(gmbus_pins_mtp);
++	} else if (display->platform.alderlake_p) {
++		pins = gmbus_pins_adlp;
++		size = ARRAY_SIZE(gmbus_pins_adlp);
+ 	} else if (INTEL_PCH_TYPE(display) >= PCH_DG2) {
+ 		pins = gmbus_pins_dg2;
+ 		size = ARRAY_SIZE(gmbus_pins_dg2);
+@@ -1024,6 +1036,56 @@
+ 
+ 		i2c_del_adapter(&bus->adapter);
+ 
++		kfree(bus);
++		display->gmbus.bus[pin] = NULL;
++	}
++}
++
++/**
++ * intel_gmbus_unregister_unused - remove GMBuses no connector uses
++ * @display: display device
++ *
++ * On ICP and later PCHs GMBUS is only used for HDMI DDC. The pads of a pin
++ * without an HDMI port may be configured as GPIOs by the firmware; a transfer
++ * on such a pin never completes and leaves GMBUS active, which keeps the PCH
++ * display unit from idling and blocks S0ix until the next reboot. Since
++ * nothing in the driver uses those adapters, don't expose them to userspace
++ * (ddcutil, i2c scanners) either.
++ *
++ * Call after all outputs have been set up.
++ */
++void intel_gmbus_unregister_unused(struct intel_display *display)
++{
++	struct drm_connector_list_iter conn_iter;
++	struct drm_connector *connector;
++	unsigned long used = 0;
++	unsigned int pin;
++
++	if (INTEL_PCH_TYPE(display) < PCH_ICP)
++		return;
++
++	drm_connector_list_iter_begin(display->drm, &conn_iter);
++	drm_for_each_connector_iter(connector, &conn_iter) {
++		for (pin = 0; pin < ARRAY_SIZE(display->gmbus.bus); pin++) {
++			struct intel_gmbus *bus = display->gmbus.bus[pin];
++
++			if (bus && connector->ddc == &bus->adapter)
++				used |= BIT(pin);
++		}
++	}
++	drm_connector_list_iter_end(&conn_iter);
++
++	for (pin = 0; pin < ARRAY_SIZE(display->gmbus.bus); pin++) {
++		struct intel_gmbus *bus = display->gmbus.bus[pin];
++
++		if (!bus || used & BIT(pin))
++			continue;
++
++		drm_dbg_kms(display->drm, "GMBUS [%s] not used by any connector, removing\n",
++			    bus->adapter.name);
++
++		i2c_del_adapter(&bus->adapter);
++
+ 		kfree(bus);
+ 		display->gmbus.bus[pin] = NULL;
+ 	}
+--- a/drivers/gpu/drm/i915/display/intel_gmbus.h
++++ b/drivers/gpu/drm/i915/display/intel_gmbus.h
+@@ -36,6 +36,7 @@
+ 
+ int intel_gmbus_setup(struct intel_display *display);
+ void intel_gmbus_teardown(struct intel_display *display);
++void intel_gmbus_unregister_unused(struct intel_display *display);
+ bool intel_gmbus_is_valid_pin(struct intel_display *display, unsigned int pin);
+ int intel_gmbus_output_aksv(struct i2c_adapter *adapter);
+ 
+--- a/drivers/gpu/drm/i915/display/intel_display_driver.c
++++ b/drivers/gpu/drm/i915/display/intel_display_driver.c
+@@ -478,6 +478,8 @@
+ 
+ 	intel_setup_outputs(display);
+ 
++	intel_gmbus_unregister_unused(display);
++
+ 	ret = intel_dp_tunnel_mgr_init(display);
+ 	if (ret)
+ 		goto err_hdcp;
