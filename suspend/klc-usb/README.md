@@ -6,10 +6,14 @@ GG (Windows) or OpenRGB (Linux, interface 1.0 hidraw) only change them. Keystrok
 through it: the keyboard itself is PS/2 (i8042).
 
 It has two HID interfaces, each with a 1 ms interrupt-IN endpoint. Interface 1.1 is a generic
-key device whose descriptor includes power/sleep keys, so udev tags it `power-switch`; logind
-opens it (and stores the fd in PID 1) and kwin opens it through libinput. While it is open,
-usbhid polls it every millisecond, the device has no remote wakeup (`bmAttributes 0x80`) and
-`power/control` defaults to `on`, so it never autosuspends.
+key device whose descriptor includes power/sleep keys (udev tags it `power-switch`, logind and
+kwin open it). The device has no remote wakeup (`bmAttributes 0x80`) and `power/control`
+defaults to `on`, so it never autosuspends and the xHCI polls it every millisecond.
+
+Setting `control=auto` is not enough: on 7.0, with no process holding any of its nodes, with
+the input device's `inhibited=1`, and with usbhid unbound from interface 1.0, it stayed
+`active`. Only unbinding usbhid from interface 1.1 lets it suspend (cause inside usbhid not
+pinned down; a stuck pressed-key state is a candidate).
 
 ## Measured (2026-10-10, 7.3, quiet idle, screen on, wifi up, cable out)
 
@@ -26,9 +30,10 @@ LED power is outside RAPL and was not measured.
 
 ## Fix
 
-`71-klc-no-input-poll.rules` drops the `power-switch` tag and makes libinput ignore the input
-device, so nothing opens it, and sets `power/control=auto`. The device then autosuspends;
-OpenRGB still works through interface 1.0's hidraw node, which resumes it on access.
+`71-klc-no-input-poll.rules` unbinds usbhid from interface 1.1 whenever it binds, and sets
+`power/control=auto`. The device then autosuspends. Interface 1.0 (hidraw/hiddev) stays bound,
+so OpenRGB still works and resumes the device on access. The KLC's key interface is gone; it
+never produced keystrokes on this machine (the keyboard is PS/2).
 
 ```bash
 sudo ./install.sh          # install + re-add the device

@@ -1,9 +1,8 @@
 # SteelSeries KLC (USB 1038:113a), the per-key RGB lighting controller of the MS-16V5 keyboard.
-# Must sort after 70-power-switch.rules, which adds the power-switch tag this removes.
-# Keystrokes come from the PS/2 keyboard; the KLC's HID key interface (1.1) is never used, but
-# its descriptor advertises power/sleep keys, so logind (power-switch tag) and kwin (libinput)
-# keep it open. usbhid then polls its 1 ms interrupt endpoint and the xHCI and USB2 PLL never
-# power down: ~0.9 W package power at idle. Nobody opens it with these rules, so the device can
-# autosuspend. OpenRGB uses the hidraw node of interface 1.0 and wakes the device when needed.
-SUBSYSTEM=="input", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="113a", TAG-="power-switch", ENV{LIBINPUT_IGNORE_DEVICE}="1"
-SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1038", ATTR{idProduct}=="113a", ATTR{power/control}="auto"
+# Keystrokes come from the PS/2 keyboard. The KLC's second HID interface (1.1, a generic key
+# device) is never used, but while usbhid is bound to it the device never autosuspends (also
+# with no user of the input device and with it inhibited), so the xHCI polls it every 1 ms and
+# the xHCI and USB2 PLL never power down: ~0.9 W package power at idle. Unbind usbhid from that
+# interface and allow autosuspend. Interface 1.0 (hidraw/hiddev, used by OpenRGB) stays bound.
+ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="usbhid", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="113a", ATTR{bInterfaceNumber}=="01", RUN+="/bin/sh -c 'echo %k > /sys/bus/usb/drivers/usbhid/unbind'"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1038", ATTR{idProduct}=="113a", ATTR{power/control}="auto"
