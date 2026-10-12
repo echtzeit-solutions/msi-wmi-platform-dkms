@@ -147,3 +147,152 @@ How to read the result:
 
 Caveat: data captured through SOF passes the HPF and volume stages. Judge
 tags/DC only from the legacy-HDA variant.
+
+## 5. V/I start sequence (RE, 2026-10-12)
+
+Source: the RTKVHD64.sys decompile (`modules/b000/<file>.c:line`). `mgr` is the
+RtkAmp manager and `dev` is the device context (`mgr+0x168`). Short version:
+**on the codec side, Windows writes nothing beyond what the section 4 experiment
+already writes.** No hidden COEF and no hardcoded RT1316 register write is tied
+to V/I. The only extra codec write is the alt-branch COEF 0x31 bit14, and the
+amp writes come from the DAT events alone.
+
+### 5.1 Who starts and stops it
+
+| Step | What | Evidence |
+|---|---|---|
+| Gate | V/I is used only when `mgr+0x1b8 = !(dev+0x41b4 b16) && (dev+0x41b4 b0 \|\| dev+0x42f0 b12)` (speaker protection enabled). This machine has `EnableSpkProtection=1`, and `KSSTATE` exists in `HKLM\SOFTWARE\Realtek\SpkProtection` (offline hive: 0 = stopped at shutdown) | `4c8398.c:403-408`; `FUN_004cd1ac` returns at once when it is 0 (`4ccae0.c:553`) |
+| NIDs | Codec 0x274: ADC 7, selector 0x24, pin 0x18, **unless** `dev+0x41b4` b19 or b20 is set. In that case ADC 0x0a, no selector, pin 0x18, plus a COEF write: NID 0x20 idx 0x31 \|= 0x4000 (once, at scan) | `4c8398.c:815-836` |
+| Trigger | `FUN_004cce00` checks the speaker render pin state. When RUN (state bits 0/6/8 together with b15), it calls `FUN_004cd1ac(mgr,0,0,3)`. When it leaves RUN, it calls `FUN_004cd1ac(mgr,0,0,0)`. So **V/I runs only while a speaker render stream runs** | `4ccae0.c:300-343` |
+| Stop | `param_4 == 0`: DMA state STOP (`FUN_003d27d0(dma,0)`), ADC stream tag 0 (`FUN_0020fb9c(adc,0,..)`), unmap MDLs, free DMA. The pin, selector and ADC amp are not reverted | `4ccae0.c:700-730` |
+| Pause | `param_4 == 2`: DMA state PAUSE only | `4ccae0.c:738` |
+
+### 5.2 Start sequence (`FUN_004cd1ac`, `param_4 == 3`), in order
+
+| # | Verb / action | Value for 0x274 / 1462:131e | Evidence |
+|---|---|---|---|
+| 0 | (`dev+0x4594 == 0x245` only) 12 COEF writes on NID 0x5c | **not this codec** | `4ccae0.c:603-627` |
+| 1 | ADC 0x07 amp-in L, then R, index 0: gain = amp offset (0 dB), unmuted (`FUN_0020e3ac(adc,1,{1,2},0)`) | `0x7017` equivalent (`0x5017`+`0x6017`) | `4ccae0.c:639-641` |
+| 2 | ADC 0x07 SET_STREAM_FORMAT: 48000 Hz, 24 bit (`mgr+0x1d6=0x18`), 2 ch | **0x0031** | `4ccae0.c:643`, `4c8398.c:875-879` |
+| 3 | Selector 0x24 SET_CONNECT_SEL to the entry for 0x18 (called twice, cached and HW) | index 2 | `4ccae0.c:651-652` |
+| 4 | Pin 0x18 SET_PIN_WIDGET_CONTROL IN (`FUN_00210dcc(pin,0,2,0)`; `2` maps to bit 5) | `0x20` | `4ccae0.c:659`; encoding `2109c4.c` (`FUN_00210dcc`) |
+| 5a | Transport A (`iVar8 = 1`, always when `dev+0x41b4` b0 is set): allocate a private HDA capture DMA (pool tag `PAMD`, 4x10 ms), then ADC 0x07 SET_CHANNEL_STREAMID = its tag, channel 0, then DMA RUN | `0x706` = tag<<4 | `4ccae0.c:663-694` |
+| 5b | Transport B (`iVar8 = 0`: `dev+0x42f0` b12 and an SST offload render stream): **no own DMA**. ADC 0x07 SET_CHANNEL_STREAMID = `mgr+0xe4`, a tag the Intel SST bus hands out. Codec vtable +0x460 (`FUN_00239f14`) stores it, after the SST render pin asks the bus for a feedback stream (query id 0x19) whenever SST module `{7111001F-D35F-44D9-81D2-7AC685BED3D7}` is on the SPK chain (that GUID is in `hdxsstmsi.inf` `SSTPPCfg\...\SPK\EFX`) | `0x706` = SST tag | `4ccae0.c:583-589,645`; `2392f4.c:929-955`; `b6a38.c:591-618`; `b2724.c:1143-1160` |
+| 6 | Registry `KSSTATE` = state | — | `FUN_004cda90` |
+
+`FUN_0020fb9c` (stream ID) only adds a 0x705 power-state write when widget caps
+bit 10 is set and some flags apply, plus a COEF idx 3 toggle for codecs
+0x221/0x671/0x269b. **Neither applies here.** ADC 0x07 is already in D0
+(`/proc` dump).
+
+Pin config `0x81d111f0` (0x71c..0x71f) and hiding of 0x18/ADC from the
+topology happen in `FUN_00224cb0` (l.1545-1590). That code runs only when
+`dev+0x440c/0x4410` or `dev+0x4414/0x4418` (I2SInPinId/ADCForI2SIn, or
+SmartAMPVILoopbackPinId/ADCId) are set. Those come from registry or per-SSID
+hardcodes (HP/Lenovo SSIDs only), so **Windows probably never writes the pin
+config on this SKU**. The config default is ignored by the hardware anyway. This
+corrects section 1, which implied the write always happens.
+
+### 5.3 Amp side
+
+* `RtkAmp_ExecRtkScript` interprets only DAT records. Its one non-I2C opcode is
+  0x10, a codec GPIO action, and `MSI_131E` has none. Apart from that, there
+  is no hardcoded RT1316 register write in the RtkAmp code. The only literal amp
+  writes (`FUN_004d1e2c`: 0x1009, 0x104, 0x322, ...) are an RT1308-style
+  calibration behind the registry value `RTKAMP_DoActionA`. Not used here.
+* Windows sequence on this unit (R0 stored, so Advance): INIT (39 writes,
+  starting with `0x0000=0x01`) at driver load, PWON `0xc09c=0x71` on play,
+  ADVANCE_MODE (`0xc090=0x87, 0xc091=0x11, 0xc012/3=0xf7`). **PRON (`0xc00b=0xbf,
+  0xc60e=0x05`) is executed only on PLAY in Basic mode** (`4ce5b4.c:692-696`).
+  At load, `RtkAmp_ScanAndLoad` only probes PRON/PROF with `check=1`, which
+  writes nothing (`4c8398.c:919-936`; the interpreter returns early). So under
+  Windows Advance, `0xc00b` stays at INIT's **0xb7**.
+* Live Linux values differ from the DAT INIT targets in bit 4 of three
+  registers: `0xc00b` 0xa7 vs 0xb7, `0xc091` 0x01 vs 0x11, and `0xc09c` 0x61 vs
+  0x71. `0x0000` was never written. Upstream `rt1316-sdw.c` has no `0xc091`. The
+  `0xc605` mixer bits are inverted switches, so 0xf0 means all four sense paths
+  are on.
+
+### 5.4 Still uncertain
+
+* The values of `dev+0x41b4` (b0/b16/b19/b20), `dev+0x42f0` b12 and
+  `dev+0x42dc` b19/b25/b27 on this machine. They are never set by explicit
+  code for 1462:131e (the b0 SSID table holds only 1d05:xxxx entries), so they
+  come from a bulk capability load I did not find. This leaves open which
+  branch (ADC 7 vs ADC 0x0a + COEF 0x31) and which transport (PAMD vs SST
+  feedback) Windows uses here.
+* The codec vtable hooks around stream-ID and pin-ctl writes (+0x340/+0x348
+  → sub-objects `+0xbf8/+0x528/+0xc00/+0xc08/+0xc20`) were not traced. They
+  could add per-feature verbs.
+* No Windows verb trace exists to confirm any of this.
+
+### 5.5 Proposed Linux experiment delta (on top of section 4)
+
+Order and restore steps. `I` = `SET_COEF_INDEX`, `P` = `SET_PROC_COEF`,
+`G` = `GET_PROC_COEF`.
+
+1. **Check the format (read-only).** After step 2 of section 4, read
+   `hda-verb $D 0x07 GET_STREAM_FORMAT 0`. It must be **0x0031**: the 0x07 PCM
+   caps list 16/20/24 bit only. If it differs, write
+   `SET_STREAM_FORMAT 0x0031`. Restore: none needed.
+2. **Amp exactly as on Windows.** Stop playback, then run
+   `rtk amp 1462:131e --allow-init apply INIT,POWERON,ADVANCE_MODE`. This
+   includes `0x0000=1`, `0xc00b=0xb7`, `0xc091=0x11`, `0xc093/0xc09d=0x80`
+   and `0xc09c=0x71`. Use `--force-bridge` only if no rt1316 kernel driver is
+   bound. Then confirm with `rtk probe --regdump` that `0xc091` reads 0x11
+   while the capture runs. Restore: reboot, or reload the kernel driver, which
+   re-inits the amp. Afterwards repeat the test once with PROTECTION_ON added
+   (`0xc00b=0xbf`).
+3. **Control for the retag method (no amp needed).** Plug in a headset mic and
+   retag the running stream from ADC 0x08 to **ADC 0x09** (0x09 <- 0x22 <- 0x19,
+   same commands as section 4 step 2 with 0x09). Mic signal on 0x09 proves that
+   moving a running stream to another converter works on this codec. Then a DC
+   reading on 0x07 implicates the pin 0x18 input or the amp, not the method.
+   Restore: `0x09 SET_CHANNEL_STREAMID 0`.
+4. **Windows order (bind before RUN, after render RUN).** Start speaker
+   playback first, then capture run 1 and apply the section 4 step 2 verbs.
+   Leave 0x07 bound, kill `arecord`, and start run 2 at once. As soon as it
+   runs, set `0x08 SET_CHANNEL_STREAMID 0` again; with the SOF capture
+   pipeline the tag usually comes back the same. ADC 0x07 is then programmed
+   before the link DMA RUN, as on Windows. Restore: as in section 4 step 4.
+5. **Alt branch (ADC 0x0a + COEF 0x31 bit14).** Save the COEF value:
+   `hda-verb $D 0x20 I 0x31; hda-verb $D 0x20 G 0` -> `V`. Write `V|0x4000`:
+   `hda-verb $D 0x20 I 0x31; hda-verb $D 0x20 P $((V|0x4000))`. Keep pin 0x18
+   IN. Pin 0x1f is already IN. Bind the stream to **ADC 0x0a** with format
+   0x0031 and tag `$CONV` (no selector; 0x0a <- 0x1f). Restore:
+   `0x0a SET_CHANNEL_STREAMID 0`, then write `V` back to COEF 0x31.
+   This COEF is not part of the I2C bridge range, but check first that the
+   bridge is idle (`0x29` BUSY clear).
+
+If all of these still give constant DC, the missing piece is outside what
+RTKVHD64.sys does. The likely candidates are then (a) a codec I2S-RX
+configuration that BIOS/EC or the SST DSP firmware sets on Windows (SST
+transport B), or (b) the amp's DOUT never being driven in I2S mode. Then the
+remaining step is a Windows verb or I2C trace of the KSSTATE 0->3 transition.
+
+## 6. Linux experiment results (2026-10-12)
+
+Method: SOF analog capture (`hw:1,0`, S24_LE 48k 2ch) running on ADC 0x08; its stream
+tag and format moved by hwdep verbs to the test converter, while `aplay hw:1,0` plays
+5 s of digital zeros or a −30 dBFS 1 kHz tone through the RT1316 (power-gated on by
+the driver). Every codec write is restored afterwards and the restore is read back.
+
+| Variant | Result |
+|---|---|
+| Control: ADC 0x09 ← 0x22 ← pin 0x19 (unplugged headset pin) | analog noise continues seamlessly after the move: **moving a live stream works** |
+| ADC 0x07 ← 0x24(2) ← pin 0x18 IN (with and without pin cfg 0x81d111f0) | constant ±141 per channel, zeros and tone |
+| same, amp `c00b=0xbf` (PROTECTION_ON delta) | constant |
+| same, playback started before the capture | constant |
+| ADC 0x0a (digital) ← pin 0x1f, ± COEF 0x31 \|= 0x4000, ± DIGI_CONVERT_1 DIGEN | constant |
+| all of the above after a full INIT replay (`init_replay=1`) | constant |
+
+The ±141 constant is what the SOF capture pipeline (PGA + IIR) makes of an all-zero
+converter, so **no data reaches pins 0x18 or 0x1f on Linux**, also while the amp plays
+a tone. The codec side matches Windows (section 5); what is missing is upstream of the
+codec: the amp's I2S data-out (TX enable/slot/format, not in the DAT events), or setup
+done by the SST DSP/BIOS on Windows. Next: a Windows verb + I2C trace across the
+`KSSTATE` 0→3 transition.
+
+Side findings: `c00b` bit 4 reads back (INIT 0xb7 reads 0xb7; firmware leaves 0xa7),
+unlike the `c09c` strobe bit. INIT leaves `c012/c013` at chip default 0xff (≈+6 dB over
+Basic); the driver now re-applies the current mode after any INIT replay.

@@ -1,4 +1,4 @@
-From 2e4c44b3bfc3cc84167413692adb4971145e143e Mon Sep 17 00:00:00 2001
+From ac17927c801c5fc4de3948d83aececb23b3c8c2c Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 21:19:08 +0200
 Subject: [PATCH 6/6] ALSA: hda/realtek: MSI Stealth GS66 12UHS: drive the

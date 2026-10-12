@@ -1,4 +1,4 @@
-From 2035840c20154e78354bab34476229e7f24bbdd2 Mon Sep 17 00:00:00 2001
+From ca26752fe24657c575341c673e14c88c54a51f7d Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 21:18:23 +0200
 Subject: [PATCH 5/6] ALSA: hda: add RT1316 side codec on the Realtek codec I2C
@@ -37,8 +37,8 @@ Assisted-by: Claude:claude-opus-5-5
 ---
  sound/hda/codecs/side-codecs/Kconfig      |  14 +
  sound/hda/codecs/side-codecs/Makefile     |   2 +
- sound/hda/codecs/side-codecs/rt1316_hda.c | 921 ++++++++++++++++++++++
- 3 files changed, 937 insertions(+)
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 939 ++++++++++++++++++++++
+ 3 files changed, 955 insertions(+)
  create mode 100644 sound/hda/codecs/side-codecs/rt1316_hda.c
 
 diff --git a/sound/hda/codecs/side-codecs/Kconfig b/sound/hda/codecs/side-codecs/Kconfig
@@ -88,10 +88,10 @@ index 245e84f..36b060a 100644
  obj-$(CONFIG_SND_HDA_SCODEC_TAS2781_SPI) += snd-hda-scodec-tas2781-spi.o
 diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
 new file mode 100644
-index 0000000..95affbc
+index 0000000..5752446
 --- /dev/null
 +++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
-@@ -0,0 +1,921 @@
+@@ -0,0 +1,939 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +//
 +// RT1316 smart amplifier behind the I2C master of a Realtek HD-audio codec
@@ -435,6 +435,22 @@ index 0000000..95affbc
 +	if (!sec)
 +		return -ENOENT;
 +	return rt1316_run_section(amp, sec);
++}
++
++/*
++ * INIT leaves the gain registers at chip defaults (0xff, about 6 dB above
++ * Basic): follow it with the current mode, as firmware does.
++ */
++static int rt1316_replay_init(struct rt1316_hda *amp)
++{
++	int err;
++
++	err = rt1316_run_event(amp, RT1316_EV_INIT);
++	if (err)
++		return err;
++	err = rt1316_run_event(amp, amp->advance ? RT1316_EV_ADVANCE_MODE :
++						   RT1316_EV_BASIC_MODE);
++	return err == -ENOENT ? 0 : err;
 +}
 +
 +static void rt1316_load_tuning(struct rt1316_hda *amp)
@@ -860,12 +876,14 @@ index 0000000..95affbc
 +	rt1316_load_tuning(amp);
 +
 +	scoped_guard(mutex, &amp->lock) {
-+		if (init_replay && rt1316_run_event(amp, RT1316_EV_INIT) == 0)
++		if (init_replay && rt1316_replay_init(amp) == 0)
 +			dev_info(dev, "INIT sequence replayed\n");
-+		/* firmware leaves the amplifier on; start from a known state */
-+		amp->powered = true;
-+		if (amp->gating)
-+			rt1316_set_power(amp, false);
++		/*
++		 * Firmware leaves the amplifier on, but an earlier driver may
++		 * not have: start from what the chip reports.
++		 */
++		amp->powered = regmap_read(amp->regmap, RT1316_PWR, &val) || val;
++		rt1316_set_power(amp, !amp->gating);
 +	}
 +
 +	err = component_add(dev, &rt1316_hda_comp_ops);
@@ -981,7 +999,7 @@ index 0000000..95affbc
 +	if (rt1316_state_lost(amp)) {
 +		dev_info(dev, "restoring amplifier state after suspend\n");
 +		if (init_replay)
-+			rt1316_run_event(amp, RT1316_EV_INIT);
++			rt1316_replay_init(amp);
 +		return rt1316_restore(amp);
 +	}
 +	/* writes what was cached while the amplifier was suspended */
