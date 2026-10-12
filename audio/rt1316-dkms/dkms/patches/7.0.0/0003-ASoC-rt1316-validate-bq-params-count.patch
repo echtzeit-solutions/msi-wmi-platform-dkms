@@ -1,7 +1,7 @@
 From 79ff0302bc71e1af0d99e565408cdaa78f87d5d7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 21:28:36 +0200
-Subject: [PATCH 3/6] ASoC: rt1316: validate bq-params count
+Subject: [PATCH 3/7] ASoC: rt1316: validate bq-params count
 
 The realtek,bq-params property is a list of (reg low, reg high, value)
 byte triplets and rt1316_apply_bq_params() steps through it three bytes

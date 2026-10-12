@@ -1,0 +1,628 @@
+From 67c381d77f3b0ba1f9de13f1c9d9fc9b41389478 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
+Date: Mon, 12 Oct 2026 09:49:01 +0200
+Subject: [PATCH 6/7] ALSA: hda: rt1316: add a speaker safety interlock
+
+Without speaker protection the amplifier must stay at the level the
+vendor uses for unprotected operation: Windows selects the Advance gain
+(+3 dB here) only while its protection APO has a calibrated speaker
+resistance, and Basic otherwise.
+
+Add the kernel half of the contract that speakersafetyd uses with the
+Apple machine driver, so that a userspace protection daemon can take
+over:
+
+- "Left/Right Speaker Volume": per-speaker gain codes on 0xc012/0xc013
+  with a dB scale of 0.375 dB per code and 0 dB at the Advance level
+  (the step matches the 8-bit DAC volume of the RT1305).
+- "Speaker Volume Unlock": writing 0xdec1be15 lifts the cap from the
+  Basic to the Advance gain, but only when this control and both volume
+  controls are locked by the same ALSA client. Without a new write for
+  250 ms of playback the cap returns; the next write then fails once
+  with -ETIMEDOUT so the daemon knows it lost control.
+- "Speaker Sample Rate": the rate of the speaker link while playing.
+
+The chip always gets min(requested, cap), so nothing gets louder than
+today without the daemon; "RT1316 Amp Mode" becomes a gain preset under
+the same cap. The Basic and Advance gains are taken from the tuning
+file's mode sequences; without them the interlock is not offered.
+Mainline kcontrols have no lock callbacks, so ownership is checked at
+write time and a daemon that exits stops pinging and is relocked by the
+timeout. As the lock callback that resets the Apple driver's "was
+locked" flag does not exist here, the -ETIMEDOUT is only reported to the
+client that held the unlock before. interlock=0 restores the uncapped
+behaviour.
+
+Tool-generated content: the change and this changelog were written by an
+AI coding assistant (Claude Code). The contract follows speakersafetyd
+and the Asahi macaudio driver. Tested: W=1 build, checkpatch --strict;
+on an MSI Stealth GS66 12UHS with a test client (not the daemon itself):
+locked, a 0 dB request stays at the Basic code; an unlock without
+holding the locks gets -EPERM; with the locks held, 100 ms pings during
+playback raise the gain to the Advance code, and stopping them relocks
+within the timeout; the same client then gets one -ETIMEDOUT, a new
+client none; while nothing plays the unlock persists.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 404 ++++++++++++++++++++--
+ 1 file changed, 384 insertions(+), 20 deletions(-)
+
+diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
+index 5752446..edeb256 100644
+--- a/sound/hda/codecs/side-codecs/rt1316_hda.c
++++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
+@@ -14,6 +14,7 @@
+ #include <linux/auxiliary_bus.h>
+ #include <linux/crc32.h>
+ #include <linux/delay.h>
++#include <linux/devm-helpers.h>
+ #include <linux/firmware.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -21,6 +22,7 @@
+ #include <linux/regmap.h>
+ #include <sound/control.h>
+ #include <sound/core.h>
++#include <sound/tlv.h>
+ #include <sound/hda_codec.h>
+ #include <sound/rt1316.h>
+ #include "hda_component.h"
+@@ -29,6 +31,7 @@
+ 
+ #define RT1316_DAC_VOL_CTL	0xc010
+ #define RT1316_GAIN_L		0xc012
++#define RT1316_GAIN_R		0xc013
+ #define RT1316_IV_MIX		0xc605
+ #define RT1316_PWR		0xc09c
+ #define RT1316_VENDOR_ID	0xc170
+@@ -59,6 +62,17 @@
+ #define RTAM_OP_DELAY_MS	2
+ #define RTAM_OP_LIMIT		3
+ 
++/*
++ * Speaker safety interlock, the contract speakersafetyd uses with the Apple
++ * machine driver: the speaker gain is capped at the Basic level until the
++ * process that locked the controls writes this magic to "Speaker Volume
++ * Unlock", and again whenever it has not done so for this long of playback.
++ */
++#define RT1316_UNLOCK_MAGIC	((s32)0xdec1be15)
++#define RT1316_UNLOCK_TIMEOUT_MS	250
++/* the HDA link of this codec always runs at the SOF/HDA rate */
++#define RT1316_SPEAKER_RATE	48000
++
+ enum rt1316_event {
+ 	RT1316_EV_INIT = 0x0,
+ 	RT1316_EV_POWERON = 0x3,
+@@ -123,8 +137,25 @@ struct rt1316_hda {
+ 	DECLARE_BITMAP(written, RT1316_NUM_REGS);
+ 	/* playback streams between OPEN and CLOSE */
+ 	unsigned int streams;
+-	/* rt1316_ctls[] and the mode control */
+-	struct snd_kcontrol *ctls[5];
++	/* rt1316_ctls[], the mode and the interlock controls */
++	struct snd_kcontrol *ctls[9];
++
++	/* gain codes of the Basic and Advance sequences; 0 without them */
++	u8 basic_gain, advance_gain;
++	/* requested per-speaker gain codes; applied as min(vol, cap) */
++	u8 vol[2];
++	bool unlocked;
++	/* relocked by timeout since the last unlock: report it once */
++	bool was_locked;
++	/* client of the last accepted unlock; only compared, never used */
++	const void *unlock_owner;
++	/* the unlock timeout runs only while the speakers play */
++	bool timing;
++	ktime_t remain, deadline;
++	struct delayed_work relock_work;
++	struct snd_kcontrol *unlock_kc;
++	/* dB scale of the volume controls: 0.375 dB/code, 0 dB = Advance */
++	unsigned int vol_tlv[4];
+ };
+ 
+ static char *tuning;
+@@ -139,6 +170,10 @@ static bool init_replay;
+ module_param(init_replay, bool, 0444);
+ MODULE_PARM_DESC(init_replay, "Replay the tuning file's INIT sequence on probe and after a state loss");
+ 
++static bool interlock = true;
++module_param(interlock, bool, 0444);
++MODULE_PARM_DESC(interlock, "Cap the speaker gain at the Basic level unless a speaker protection daemon unlocks it (default on)");
++
+ static bool rt1316_hda_readable(struct device *dev, unsigned int reg)
+ {
+ 	/* only the vendor range is known to work through the codec bridge */
+@@ -343,6 +378,53 @@ static int rt1316_run_event(struct rt1316_hda *amp, enum rt1316_event event)
+ 	return rt1316_run_section(amp, sec);
+ }
+ 
++/* the value @event writes to the left gain register, or 0 */
++static u8 rt1316_event_gain(struct rt1316_hda *amp, enum rt1316_event event)
++{
++	const struct rtam_section *sec = rt1316_find_event(amp, event);
++	const struct rtam_item *it;
++	unsigned int i;
++
++	if (!sec)
++		return 0;
++	it = (const void *)(sec + 1);
++	for (i = 0; i < le16_to_cpu(sec->n_items); i++, it++)
++		if (it->op == RTAM_OP_WRITE && le32_to_cpu(it->reg) == RT1316_GAIN_L)
++			return le32_to_cpu(it->val);
++	return 0;
++}
++
++static bool rt1316_has_interlock(struct rt1316_hda *amp)
++{
++	return amp->basic_gain && amp->advance_gain > amp->basic_gain;
++}
++
++/* highest gain code allowed now */
++static u8 rt1316_gain_cap(struct rt1316_hda *amp)
++{
++	return interlock && !amp->unlocked ? amp->basic_gain : amp->advance_gain;
++}
++
++/* writes min(requested, cap) to both gain registers */
++static int rt1316_apply_gain(struct rt1316_hda *amp)
++{
++	static const unsigned int regs[] = { RT1316_GAIN_L, RT1316_GAIN_R };
++	u8 cap = rt1316_gain_cap(amp);
++	bool changed;
++	int i, err;
++
++	lockdep_assert_held(&amp->lock);
++	if (!rt1316_has_interlock(amp))
++		return 0;
++	for (i = 0; i < ARRAY_SIZE(regs); i++) {
++		err = rt1316_update_bits(amp, regs[i], 0xff, min(amp->vol[i], cap),
++					 &changed);
++		if (err)
++			return err;
++	}
++	return 0;
++}
++
+ /*
+  * INIT leaves the gain registers at chip defaults (0xff, about 6 dB above
+  * Basic): follow it with the current mode, as firmware does.
+@@ -356,7 +438,9 @@ static int rt1316_replay_init(struct rt1316_hda *amp)
+ 		return err;
+ 	err = rt1316_run_event(amp, amp->advance ? RT1316_EV_ADVANCE_MODE :
+ 						   RT1316_EV_BASIC_MODE);
+-	return err == -ENOENT ? 0 : err;
++	if (err == -ENOENT)
++		return 0;
++	return err ?: rt1316_apply_gain(amp);
+ }
+ 
+ static void rt1316_load_tuning(struct rt1316_hda *amp)
+@@ -408,6 +492,80 @@ static int rt1316_set_power(struct rt1316_hda *amp, bool on)
+ 	return 0;
+ }
+ 
++/*
++ * Interlock timeout
++ */
++
++static void rt1316_relock(struct rt1316_hda *amp)
++{
++	lockdep_assert_held(&amp->lock);
++	amp->timing = false;
++	if (!amp->unlocked)
++		return;
++	amp->unlocked = false;
++	amp->was_locked = true;
++	amp->remain = 0;
++	rt1316_apply_gain(amp);
++	dev_info(amp->dev, "speaker volume locked: unlock timeout\n");
++	if (amp->unlock_kc)
++		snd_ctl_notify(amp->codec->card, SNDRV_CTL_EVENT_MASK_VALUE,
++			       &amp->unlock_kc->id);
++}
++
++static void rt1316_timer_start(struct rt1316_hda *amp)
++{
++	lockdep_assert_held(&amp->lock);
++	if (!amp->unlocked || !amp->playing)
++		return;
++	amp->deadline = ktime_add(ktime_get(), amp->remain);
++	amp->timing = true;
++	mod_delayed_work(system_wq, &amp->relock_work,
++			 usecs_to_jiffies(ktime_to_us(amp->remain)));
++}
++
++static void rt1316_timer_pause(struct rt1316_hda *amp)
++{
++	lockdep_assert_held(&amp->lock);
++	if (!amp->timing)
++		return;
++	/* the work rechecks the state under the lock, no need to sync */
++	cancel_delayed_work(&amp->relock_work);
++	amp->timing = false;
++	amp->remain = ktime_sub(amp->deadline, ktime_get());
++	if (amp->remain <= 0)
++		rt1316_relock(amp);
++}
++
++static void rt1316_relock_work(struct work_struct *work)
++{
++	struct rt1316_hda *amp = container_of(to_delayed_work(work),
++					      struct rt1316_hda, relock_work);
++	ktime_t left;
++
++	guard(mutex)(&amp->lock);
++	if (!amp->timing || !amp->bound)
++		return;
++	left = ktime_sub(amp->deadline, ktime_get());
++	if (left > 0) {
++		/* raced with a ping that moved the deadline */
++		mod_delayed_work(system_wq, &amp->relock_work,
++				 usecs_to_jiffies(ktime_to_us(left)));
++		return;
++	}
++	rt1316_relock(amp);
++}
++
++static void rt1316_set_playing(struct rt1316_hda *amp, bool playing)
++{
++	if (amp->playing == playing)
++		return;
++	amp->playing = playing;
++	if (playing)
++		rt1316_timer_start(amp);
++	else
++		rt1316_timer_pause(amp);
++}
++
+ static void rt1316_hda_playback_hook(struct device *dev, int action)
+ {
+ 	struct rt1316_hda *amp = dev_get_drvdata(dev);
+@@ -423,13 +581,13 @@ static void rt1316_hda_playback_hook(struct device *dev, int action)
+ 		amp->streams++;
+ 		break;
+ 	case HDA_GEN_PCM_ACT_PREPARE:
+-		amp->playing = true;
++		rt1316_set_playing(amp, true);
+ 		rt1316_set_power(amp, true);
+ 		break;
+ 	case HDA_GEN_PCM_ACT_CLEANUP:
+ 		if (amp->streams > 1)
+ 			break;
+-		amp->playing = false;
++		rt1316_set_playing(amp, false);
+ 		if (amp->gating)
+ 			rt1316_set_power(amp, false);
+ 		break;
+@@ -438,7 +596,7 @@ static void rt1316_hda_playback_hook(struct device *dev, int action)
+ 			amp->streams--;
+ 		if (amp->streams)
+ 			break;
+-		amp->playing = false;
++		rt1316_set_playing(amp, false);
+ 		if (amp->gating)
+ 			rt1316_set_power(amp, false);
+ 		break;
+@@ -451,6 +609,8 @@ static void rt1316_hda_playback_hook(struct device *dev, int action)
+  * Mixer controls
+  */
+ 
++static void rt1316_notify_volumes(struct rt1316_hda *amp);
++
+ static const char * const rt1316_mode_texts[] = { "Basic", "Advance" };
+ 
+ static int rt1316_mode_info(struct snd_kcontrol *kc, struct snd_ctl_elem_info *ui)
+@@ -484,9 +644,140 @@ static int rt1316_mode_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *u
+ 	if (err)
+ 		return err;
+ 	amp->advance = item;
++	/* the mode is a gain preset, still subject to the interlock cap */
++	amp->vol[0] = item ? amp->advance_gain : amp->basic_gain;
++	amp->vol[1] = amp->vol[0];
++	err = rt1316_apply_gain(amp);
++	if (err)
++		return err;
++	rt1316_notify_volumes(amp);
+ 	return 1;
+ }
+ 
++/*
++ * Interlock controls. "<side> Speaker Volume" is the requested gain code with
++ * 0 dB at the Advance level; the chip gets min(requested, cap).
++ */
++
++static int rt1316_vol_info(struct snd_kcontrol *kc, struct snd_ctl_elem_info *ui)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++
++	ui->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	ui->count = 1;
++	ui->value.integer.min = 0;
++	ui->value.integer.max = amp->advance_gain;
++	return 0;
++}
++
++static int rt1316_vol_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++
++	guard(mutex)(&amp->lock);
++	uv->value.integer.value[0] = amp->vol[kc->private_value];
++	return 0;
++}
++
++static int rt1316_vol_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++	long val = uv->value.integer.value[0];
++	int err;
++
++	if (val < 0 || val > amp->advance_gain)
++		return -EINVAL;
++	guard(mutex)(&amp->lock);
++	if (amp->vol[kc->private_value] == val)
++		return 0;
++	amp->vol[kc->private_value] = val;
++	err = rt1316_apply_gain(amp);
++	return err ? err : 1;
++}
++
++/* the unlock control and both volumes must be locked by one ALSA client */
++static bool rt1316_unlock_owned(struct rt1316_hda *amp, struct snd_kcontrol *kc)
++{
++	struct snd_ctl_file *owner = kc->vd[0].owner;
++	int i;
++
++	if (!owner)
++		return false;
++	for (i = 0; i < ARRAY_SIZE(amp->ctls); i++)
++		if (amp->ctls[i] && amp->ctls[i]->info == rt1316_vol_info &&
++		    amp->ctls[i]->vd[0].owner != owner)
++			return false;
++	return true;
++}
++
++static int rt1316_unlock_info(struct snd_kcontrol *kc, struct snd_ctl_elem_info *ui)
++{
++	ui->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	ui->count = 1;
++	ui->value.integer.min = INT_MIN;
++	ui->value.integer.max = INT_MAX;
++	return 0;
++}
++
++static int rt1316_unlock_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++
++	guard(mutex)(&amp->lock);
++	uv->value.integer.value[0] = amp->unlocked;
++	return 0;
++}
++
++static int rt1316_unlock_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++	int err;
++
++	if ((s32)uv->value.integer.value[0] != RT1316_UNLOCK_MAGIC)
++		return -EINVAL;
++	if (!rt1316_unlock_owned(amp, kc))
++		return -EPERM;
++	guard(mutex)(&amp->lock);
++	/*
++	 * Tell the daemon that the speakers were capped in between. A new
++	 * client starts clean, as with the lock callback of the Apple driver.
++	 */
++	if (amp->was_locked) {
++		amp->was_locked = false;
++		if (amp->unlock_owner == kc->vd[0].owner)
++			return -ETIMEDOUT;
++	}
++	amp->unlock_owner = kc->vd[0].owner;
++	amp->remain = ms_to_ktime(RT1316_UNLOCK_TIMEOUT_MS);
++	if (!amp->unlocked) {
++		amp->unlocked = true;
++		dev_info(amp->dev, "speaker volume unlocked\n");
++		err = rt1316_apply_gain(amp);
++		if (err)
++			return err;
++	}
++	rt1316_timer_start(amp);
++	return 0;
++}
++
++static int rt1316_rate_info(struct snd_kcontrol *kc, struct snd_ctl_elem_info *ui)
++{
++	ui->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	ui->count = 1;
++	ui->value.integer.min = 0;
++	ui->value.integer.max = 192000;
++	return 0;
++}
++
++static int rt1316_rate_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++
++	guard(mutex)(&amp->lock);
++	uv->value.integer.value[0] = amp->playing ? RT1316_SPEAKER_RATE : 0;
++	return 0;
++}
++
+ static int rt1316_gating_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
+ {
+ 	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
+@@ -589,6 +880,33 @@ static const struct snd_kcontrol_new rt1316_mode_ctl =
+ 	RT1316_CTL("RT1316 Amp Mode", rt1316_mode_info, rt1316_mode_get,
+ 		   rt1316_mode_put, 0);
+ 
++#define RT1316_VOL_CTL(xname, xch) {					\
++	.iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = (xname),		\
++	.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |			\
++		  SNDRV_CTL_ELEM_ACCESS_TLV_READ,			\
++	.info = rt1316_vol_info, .get = rt1316_vol_get,			\
++	.put = rt1316_vol_put, .private_value = (xch) }
++
++static const struct snd_kcontrol_new rt1316_interlock_ctls[] = {
++	RT1316_VOL_CTL("Left Speaker Volume", 0),
++	RT1316_VOL_CTL("Right Speaker Volume", 1),
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Speaker Volume Unlock",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++		.info = rt1316_unlock_info, .get = rt1316_unlock_get,
++		.put = rt1316_unlock_put,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Speaker Sample Rate",
++		.access = SNDRV_CTL_ELEM_ACCESS_READ |
++			  SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++		.info = rt1316_rate_info, .get = rt1316_rate_get,
++	},
++};
++
+ static const struct snd_kcontrol_new rt1316_ctls[] = {
+ 	RT1316_CTL("RT1316 Power Gating Switch", snd_ctl_boolean_mono_info,
+ 		   rt1316_gating_get, rt1316_gating_put, 0),
+@@ -609,39 +927,66 @@ static void rt1316_remove_controls(struct rt1316_hda *amp)
+ 			snd_ctl_remove(amp->codec->card, amp->ctls[i]);
+ 		amp->ctls[i] = NULL;
+ 	}
++	amp->unlock_kc = NULL;
+ }
+ 
+-static int rt1316_add_control(struct rt1316_hda *amp, int slot,
+-			      const struct snd_kcontrol_new *tmpl)
++static struct snd_kcontrol *rt1316_add_control(struct rt1316_hda *amp, int slot,
++					       const struct snd_kcontrol_new *tmpl)
+ {
+ 	struct snd_kcontrol *kc = snd_ctl_new1(tmpl, amp);
+ 	int err;
+ 
+ 	if (!kc)
+-		return -ENOMEM;
++		return ERR_PTR(-ENOMEM);
++	if (tmpl->info == rt1316_vol_info)
++		kc->tlv.p = amp->vol_tlv;
+ 	/* one set of controls per amplifier */
+ 	kc->id.index = amp->index;
+ 	err = snd_ctl_add(amp->codec->card, kc);
+ 	if (err)
+-		return err;
++		return ERR_PTR(err);
+ 	amp->ctls[slot] = kc;
+-	return 0;
++	return kc;
++}
++
++static void rt1316_notify_volumes(struct rt1316_hda *amp)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(amp->ctls); i++)
++		if (amp->ctls[i] && amp->ctls[i]->info == rt1316_vol_info)
++			snd_ctl_notify(amp->codec->card, SNDRV_CTL_EVENT_MASK_VALUE,
++				       &amp->ctls[i]->id);
+ }
+ 
+ static int rt1316_create_controls(struct rt1316_hda *amp)
+ {
+-	int i, err;
++	struct snd_kcontrol *kc;
++	int i, j, slot = 0;
+ 
+-	BUILD_BUG_ON(ARRAY_SIZE(rt1316_ctls) >= ARRAY_SIZE(amp->ctls));
++	BUILD_BUG_ON(ARRAY_SIZE(rt1316_ctls) + 1 +
++		     ARRAY_SIZE(rt1316_interlock_ctls) > ARRAY_SIZE(amp->ctls));
+ 	for (i = 0; i < ARRAY_SIZE(rt1316_ctls); i++) {
+-		err = rt1316_add_control(amp, i, &rt1316_ctls[i]);
+-		if (err)
+-			return err;
++		kc = rt1316_add_control(amp, slot++, &rt1316_ctls[i]);
++		if (IS_ERR(kc))
++			return PTR_ERR(kc);
++	}
++	/* mode switching and the interlock need both mode sequences */
++	if (!rt1316_find_event(amp, RT1316_EV_BASIC_MODE) ||
++	    !rt1316_find_event(amp, RT1316_EV_ADVANCE_MODE))
++		return 0;
++	kc = rt1316_add_control(amp, slot++, &rt1316_mode_ctl);
++	if (IS_ERR(kc))
++		return PTR_ERR(kc);
++	if (!rt1316_has_interlock(amp))
++		return 0;
++	for (j = 0; j < ARRAY_SIZE(rt1316_interlock_ctls); j++) {
++		kc = rt1316_add_control(amp, slot++, &rt1316_interlock_ctls[j]);
++		if (IS_ERR(kc))
++			return PTR_ERR(kc);
++		if (rt1316_interlock_ctls[j].info == rt1316_unlock_info)
++			amp->unlock_kc = kc;
+ 	}
+-	/* mode switching needs both sequences from the tuning file */
+-	if (rt1316_find_event(amp, RT1316_EV_BASIC_MODE) &&
+-	    rt1316_find_event(amp, RT1316_EV_ADVANCE_MODE))
+-		return rt1316_add_control(amp, i, &rt1316_mode_ctl);
+ 	return 0;
+ }
+ 
+@@ -692,6 +1037,7 @@ static void rt1316_hda_unbind(struct device *dev, struct device *master,
+ 	comp = hda_component_from_index(parent, amp->index);
+ 	if (!comp || comp->dev != dev)
+ 		return;
++	cancel_delayed_work_sync(&amp->relock_work);
+ 	rt1316_remove_controls(amp);
+ 	memset(comp, 0, sizeof(*comp));
+ 
+@@ -702,6 +1048,10 @@ static void rt1316_hda_unbind(struct device *dev, struct device *master,
+ 	 * amplifier on, as firmware does, for whatever drives the codec next.
+ 	 */
+ 	guard(mutex)(&amp->lock);
++	/* whoever drives the codec next gets the capped gain */
++	amp->timing = false;
++	amp->unlocked = false;
++	rt1316_apply_gain(amp);
+ 	rt1316_set_power(amp, true);
+ 	regcache_cache_only(amp->regmap, true);
+ 	amp->bound = false;
+@@ -760,6 +1110,10 @@ static int rt1316_hda_probe(struct auxiliary_device *auxdev,
+ 	amp->index = auxdev->id;
+ 	amp->gating = power_gating;
+ 	err = devm_mutex_init(dev, &amp->lock);
++	if (err)
++		return err;
++	err = devm_delayed_work_autocancel(dev, &amp->relock_work,
++					   rt1316_relock_work);
+ 	if (err)
+ 		return err;
+ 	dev_set_drvdata(dev, amp);
+@@ -780,6 +1134,14 @@ static int rt1316_hda_probe(struct auxiliary_device *auxdev,
+ 		return dev_err_probe(dev, err, "register read failed\n");
+ 
+ 	rt1316_load_tuning(amp);
++	amp->basic_gain = rt1316_event_gain(amp, RT1316_EV_BASIC_MODE);
++	amp->advance_gain = rt1316_event_gain(amp, RT1316_EV_ADVANCE_MODE);
++	amp->vol[0] = amp->basic_gain;
++	amp->vol[1] = amp->basic_gain;
++	amp->vol_tlv[0] = SNDRV_CTL_TLVT_DB_MINMAX;
++	amp->vol_tlv[1] = 2 * sizeof(unsigned int);
++	amp->vol_tlv[2] = -DIV_ROUND_CLOSEST(amp->advance_gain * 75, 2);
++	amp->vol_tlv[3] = 0;
+ 
+ 	scoped_guard(mutex, &amp->lock) {
+ 		if (init_replay && rt1316_replay_init(amp) == 0)
+@@ -790,6 +1152,8 @@ static int rt1316_hda_probe(struct auxiliary_device *auxdev,
+ 		 */
+ 		amp->powered = regmap_read(amp->regmap, RT1316_PWR, &val) || val;
+ 		rt1316_set_power(amp, !amp->gating);
++		/* locked until a protection daemon unlocks it */
++		rt1316_apply_gain(amp);
+ 	}
+ 
+ 	err = component_add(dev, &rt1316_hda_comp_ops);
+-- 
+2.53.0
+

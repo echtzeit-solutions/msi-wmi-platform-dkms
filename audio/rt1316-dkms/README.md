@@ -14,7 +14,9 @@ the patch series from `dkms/patches/7.0.0/` against Ubuntu's `linux-source-7.0.0
 4. `ASoC: rt1316: split common code into rt1316-lib`: shared register tables.
 5. `ALSA: hda: add RT1316 side codec on the Realtek codec I2C master`:
    `snd-hda-scodec-rt1316`.
-6. `ALSA: hda/realtek: MSI Stealth GS66 12UHS: drive the RT1316 amplifier`: the
+6. `ALSA: hda: rt1316: add a speaker safety interlock`: the kernel half of the
+   speakersafetyd contract.
+7. `ALSA: hda/realtek: MSI Stealth GS66 12UHS: drive the RT1316 amplifier`: the
    quirk (`model=alc274-msi-rt1316` for other machines).
 
 Five modules land in `/updates/dkms`: `snd-hda-codec-realtek-lib`,
@@ -41,6 +43,11 @@ sudo ./install-dkms.sh remove
   `RT1316 Vsense Switch`, and `RT1316 Amp Mode` (Basic/Advance) when the tuning
   file has both sequences. Advance is meant for use with speaker protection
   (Windows enables it only with calibrated speaker resistance); leave it on Basic.
+- Speaker safety interlock (the speakersafetyd contract): `Left/Right Speaker
+  Volume` (0.375 dB/step, 0 dB = Advance level) are capped at the Basic level
+  until the client that locked them writes `0xdec1be15` to `Speaker Volume
+  Unlock` at least every 250 ms of playback. `Speaker Sample Rate` reports the
+  speaker rate while playing. Module parameter `interlock=0` removes the cap.
 - Writes the register cache back if the amplifier lost its state over suspend.
 - Register access for debugging: `/sys/kernel/debug/regmap/*rt1316*`.
 

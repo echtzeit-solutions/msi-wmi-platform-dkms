@@ -1,7 +1,7 @@
 From 6ffd00f78b194edf5a84506a33ab360bf8a685b1 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 19:12:31 +0200
-Subject: [PATCH 2/6] ALSA: hda/realtek: add helpers for the codec-internal I2C
+Subject: [PATCH 2/7] ALSA: hda/realtek: add helpers for the codec-internal I2C
  master
 
 Several Realtek codecs contain an I2C master driven through processing

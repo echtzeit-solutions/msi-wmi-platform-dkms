@@ -1,7 +1,7 @@
-From ac17927c801c5fc4de3948d83aececb23b3c8c2c Mon Sep 17 00:00:00 2001
+From 3d3073fde69fd540fffe3bebeaca251f0261fffa Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 21:19:08 +0200
-Subject: [PATCH 6/6] ALSA: hda/realtek: MSI Stealth GS66 12UHS: drive the
+Subject: [PATCH 7/7] ALSA: hda/realtek: MSI Stealth GS66 12UHS: drive the
  RT1316 amplifier
 
 The ALC274 of the MSI Stealth GS66 12UHS (MS-16V5, SSID 1462:131e) has

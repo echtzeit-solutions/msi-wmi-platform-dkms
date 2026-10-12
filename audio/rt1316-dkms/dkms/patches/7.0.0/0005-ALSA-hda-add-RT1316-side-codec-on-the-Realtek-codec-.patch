@@ -1,7 +1,7 @@
 From ca26752fe24657c575341c673e14c88c54a51f7d Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 21:18:23 +0200
-Subject: [PATCH 5/6] ALSA: hda: add RT1316 side codec on the Realtek codec I2C
+Subject: [PATCH 5/7] ALSA: hda: add RT1316 side codec on the Realtek codec I2C
  master
 
 Some laptops hide an RT1316 smart amplifier behind the I2C master of a
