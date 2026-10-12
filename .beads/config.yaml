@@ -74,4 +74,4 @@
 sync:
     remote: "git+ssh://git@github.com/echtzeit-solutions/msi-wmi-platform-dkms.git"
 export:
-    auto: true
+    auto: false
