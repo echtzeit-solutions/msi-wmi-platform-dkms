@@ -1,0 +1,275 @@
+From b5f85fb39c42deab58410a065d9cb96b45d29e75 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
+Date: Sun, 11 Oct 2026 19:09:59 +0200
+Subject: [PATCH 4/6] ASoC: rt1316: split common code into rt1316-lib
+
+An HDA side-codec driver for the RT1316 amplifier reached through an I2C
+bridge in a Realtek HDA codec is planned, for example for the MSI Stealth
+GS66 12UHS where the RT1316 sits behind an ALC274. It needs the chip
+level register definitions and register property helpers, but not the
+SoundWire specific parts or the ASoC component controls.
+
+Move the RT1316 SDCA register and entity definitions to
+include/sound/rt1316.h and rt1316_readable_register() and
+rt1316_volatile_register() to a new rt1316-lib module, exported in the
+SND_SOC_RT1316 namespace. The SoundWire register defaults, the blind
+write sequence and the bq-params handling stay in rt1316-sdw.c.
+
+No functional change intended.
+
+Tool-generated content: the split and this changelog were done by AI
+coding assistants (Claude Code). Tested: W=1 build of both modules,
+checkpatch --strict. Not tested on SoundWire hardware.
+
+Assisted-by: Claude:claude-sonnet-5-5
+Assisted-by: Claude:claude-opus-5-5
+---
+ include/sound/rt1316.h        | 42 +++++++++++++++++++++++++++
+ sound/soc/codecs/Kconfig      |  4 +++
+ sound/soc/codecs/Makefile     |  2 ++
+ sound/soc/codecs/rt1316-lib.c | 54 +++++++++++++++++++++++++++++++++++
+ sound/soc/codecs/rt1316-sdw.c | 39 +------------------------
+ sound/soc/codecs/rt1316-sdw.h | 25 +---------------
+ 6 files changed, 104 insertions(+), 62 deletions(-)
+ create mode 100644 include/sound/rt1316.h
+ create mode 100644 sound/soc/codecs/rt1316-lib.c
+
+diff --git a/include/sound/rt1316.h b/include/sound/rt1316.h
+new file mode 100644
+index 0000000..3725e5a
+--- /dev/null
++++ b/include/sound/rt1316.h
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * rt1316.h -- RT1316 SDCA amplifier common definitions
++ *
++ * Copyright(c) 2021 Realtek Semiconductor Corp.
++ */
++
++#ifndef __SOUND_RT1316_H__
++#define __SOUND_RT1316_H__
++
++#include <linux/types.h>
++
++struct device;
++
++/* RT1316 SDCA Control - function number */
++#define FUNC_NUM_SMART_AMP 0x04
++
++/* RT1316 SDCA entity */
++#define RT1316_SDCA_ENT_PDE23 0x31
++#define RT1316_SDCA_ENT_PDE27 0x32
++#define RT1316_SDCA_ENT_PDE22 0x33
++#define RT1316_SDCA_ENT_PDE24 0x34
++#define RT1316_SDCA_ENT_XU24 0x24
++#define RT1316_SDCA_ENT_FU21 0x03
++#define RT1316_SDCA_ENT_UDMPU21 0x02
++
++/* RT1316 SDCA control */
++#define RT1316_SDCA_CTL_SAMPLE_FREQ_INDEX 0x10
++#define RT1316_SDCA_CTL_REQ_POWER_STATE 0x01
++#define RT1316_SDCA_CTL_BYPASS 0x01
++#define RT1316_SDCA_CTL_FU_MUTE 0x01
++#define RT1316_SDCA_CTL_FU_VOLUME 0x02
++#define RT1316_SDCA_CTL_UDMPU_CLUSTER 0x10
++
++/* RT1316 SDCA channel */
++#define CH_L 0x01
++#define CH_R 0x02
++
++bool rt1316_readable_register(struct device *dev, unsigned int reg);
++bool rt1316_volatile_register(struct device *dev, unsigned int reg);
++
++#endif /* __SOUND_RT1316_H__ */
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index adb3fb9..0797b3b 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -1778,9 +1778,13 @@ config SND_SOC_RT1308_SDW
+ 	depends on I2C && SOUNDWIRE
+ 	select REGMAP_SOUNDWIRE
+ 
++config SND_SOC_RT1316_LIB
++	tristate
++
+ config SND_SOC_RT1316_SDW
+ 	tristate "Realtek RT1316 Codec - SDW"
+ 	depends on SOUNDWIRE
++	select SND_SOC_RT1316_LIB
+ 	select REGMAP_SOUNDWIRE
+ 
+ config SND_SOC_RT1318
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 3ddee52..9b16c8d 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -245,6 +245,7 @@ snd-soc-rt1019-y := rt1019.o
+ snd-soc-rt1305-y := rt1305.o
+ snd-soc-rt1308-y := rt1308.o
+ snd-soc-rt1308-sdw-y := rt1308-sdw.o
++snd-soc-rt1316-lib-y := rt1316-lib.o
+ snd-soc-rt1316-sdw-y := rt1316-sdw.o
+ snd-soc-rt1318-y := rt1318.o
+ snd-soc-rt1318-sdw-y := rt1318-sdw.o
+@@ -680,6 +681,7 @@ obj-$(CONFIG_SND_SOC_RT1019)	+= snd-soc-rt1019.o
+ obj-$(CONFIG_SND_SOC_RT1305)	+= snd-soc-rt1305.o
+ obj-$(CONFIG_SND_SOC_RT1308)	+= snd-soc-rt1308.o
+ obj-$(CONFIG_SND_SOC_RT1308_SDW)	+= snd-soc-rt1308-sdw.o
++obj-$(CONFIG_SND_SOC_RT1316_LIB)	+= snd-soc-rt1316-lib.o
+ obj-$(CONFIG_SND_SOC_RT1316_SDW)	+= snd-soc-rt1316-sdw.o
+ obj-$(CONFIG_SND_SOC_RT1318)	+= snd-soc-rt1318.o
+ obj-$(CONFIG_SND_SOC_RT1318_SDW)	+= snd-soc-rt1318-sdw.o
+diff --git a/sound/soc/codecs/rt1316-lib.c b/sound/soc/codecs/rt1316-lib.c
+new file mode 100644
+index 0000000..ee830ae
+--- /dev/null
++++ b/sound/soc/codecs/rt1316-lib.c
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-2.0-only
++//
++// rt1316-lib.c -- RT1316 SDCA amplifier transport-independent helpers
++//
++// Copyright(c) 2021 Realtek Semiconductor Corp.
++//
++
++#include <linux/module.h>
++#include <linux/soundwire/sdw_registers.h>
++#include <sound/rt1316.h>
++
++bool rt1316_readable_register(struct device *dev, unsigned int reg)
++{
++	switch (reg) {
++	case 0x2f0a:
++	case 0x2f36:
++	case 0x3203 ... 0x320e:
++	case 0xc000 ... 0xc7b4:
++	case 0xcf00 ... 0xcf03:
++	case 0xd101 ... 0xd103:
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_UDMPU21, RT1316_SDCA_CTL_UDMPU_CLUSTER, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_FU21, RT1316_SDCA_CTL_FU_MUTE, CH_L):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_FU21, RT1316_SDCA_CTL_FU_MUTE, CH_R):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE23, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE27, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE22, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE24, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
++		return true;
++	default:
++		return false;
++	}
++}
++EXPORT_SYMBOL_NS_GPL(rt1316_readable_register, "SND_SOC_RT1316");
++
++bool rt1316_volatile_register(struct device *dev, unsigned int reg)
++{
++	switch (reg) {
++	case 0xc000:
++	case 0xc093:
++	case 0xc09d:
++	case 0xc0a3:
++	case 0xc201:
++	case 0xc427 ... 0xc428:
++	case 0xd102:
++		return true;
++	default:
++		return false;
++	}
++}
++EXPORT_SYMBOL_NS_GPL(rt1316_volatile_register, "SND_SOC_RT1316");
++
++MODULE_DESCRIPTION("ASoC RT1316 SDCA amplifier common library");
++MODULE_AUTHOR("Shuming Fan <shumingf@realtek.com>");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/codecs/rt1316-sdw.c b/sound/soc/codecs/rt1316-sdw.c
+index dfe81f8..00a4c3b 100644
+--- a/sound/soc/codecs/rt1316-sdw.c
++++ b/sound/soc/codecs/rt1316-sdw.c
+@@ -142,44 +142,6 @@ static const struct reg_sequence rt1316_blind_write[] = {
+ 	{ 0xd004, 0xbf },
+ };
+ 
+-static bool rt1316_readable_register(struct device *dev, unsigned int reg)
+-{
+-	switch (reg) {
+-	case 0x2f0a:
+-	case 0x2f36:
+-	case 0x3203 ... 0x320e:
+-	case 0xc000 ... 0xc7b4:
+-	case 0xcf00 ... 0xcf03:
+-	case 0xd101 ... 0xd103:
+-	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_UDMPU21, RT1316_SDCA_CTL_UDMPU_CLUSTER, 0):
+-	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_FU21, RT1316_SDCA_CTL_FU_MUTE, CH_L):
+-	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_FU21, RT1316_SDCA_CTL_FU_MUTE, CH_R):
+-	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE23, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
+-	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE27, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
+-	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE22, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
+-	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE24, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
+-		return true;
+-	default:
+-		return false;
+-	}
+-}
+-
+-static bool rt1316_volatile_register(struct device *dev, unsigned int reg)
+-{
+-	switch (reg) {
+-	case 0xc000:
+-	case 0xc093:
+-	case 0xc09d:
+-	case 0xc0a3:
+-	case 0xc201:
+-	case 0xc427 ... 0xc428:
+-	case 0xd102:
+-		return true;
+-	default:
+-		return false;
+-	}
+-}
+-
+ static const struct regmap_config rt1316_sdw_regmap = {
+ 	.reg_bits = 32,
+ 	.val_bits = 8,
+@@ -798,3 +760,4 @@ module_sdw_driver(rt1316_sdw_driver);
+ MODULE_DESCRIPTION("ASoC RT1316 driver SDCA SDW");
+ MODULE_AUTHOR("Shuming Fan <shumingf@realtek.com>");
+ MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("SND_SOC_RT1316");
+diff --git a/sound/soc/codecs/rt1316-sdw.h b/sound/soc/codecs/rt1316-sdw.h
+index dc1bfe4..4b9e3b0 100644
+--- a/sound/soc/codecs/rt1316-sdw.h
++++ b/sound/soc/codecs/rt1316-sdw.h
+@@ -13,30 +13,7 @@
+ #include <linux/soundwire/sdw_type.h>
+ #include <linux/soundwire/sdw_registers.h>
+ #include <sound/soc.h>
+-
+-/* RT1316 SDCA Control - function number */
+-#define FUNC_NUM_SMART_AMP 0x04
+-
+-/* RT1316 SDCA entity */
+-#define RT1316_SDCA_ENT_PDE23 0x31
+-#define RT1316_SDCA_ENT_PDE27 0x32
+-#define RT1316_SDCA_ENT_PDE22 0x33
+-#define RT1316_SDCA_ENT_PDE24 0x34
+-#define RT1316_SDCA_ENT_XU24 0x24
+-#define RT1316_SDCA_ENT_FU21 0x03
+-#define RT1316_SDCA_ENT_UDMPU21 0x02
+-
+-/* RT1316 SDCA control */
+-#define RT1316_SDCA_CTL_SAMPLE_FREQ_INDEX 0x10
+-#define RT1316_SDCA_CTL_REQ_POWER_STATE 0x01
+-#define RT1316_SDCA_CTL_BYPASS 0x01
+-#define RT1316_SDCA_CTL_FU_MUTE 0x01
+-#define RT1316_SDCA_CTL_FU_VOLUME 0x02
+-#define RT1316_SDCA_CTL_UDMPU_CLUSTER 0x10
+-
+-/* RT1316 SDCA channel */
+-#define CH_L 0x01
+-#define CH_R 0x02
++#include <sound/rt1316.h>
+ 
+ struct rt1316_sdw_priv {
+ 	struct snd_soc_component *component;
+-- 
+2.53.0
+

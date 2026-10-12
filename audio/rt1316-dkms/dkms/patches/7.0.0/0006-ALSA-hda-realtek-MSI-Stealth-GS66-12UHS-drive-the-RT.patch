@@ -1,0 +1,98 @@
+From 2e4c44b3bfc3cc84167413692adb4971145e143e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
+Date: Sun, 11 Oct 2026 21:19:08 +0200
+Subject: [PATCH 6/6] ALSA: hda/realtek: MSI Stealth GS66 12UHS: drive the
+ RT1316 amplifier
+
+The ALC274 of the MSI Stealth GS66 12UHS (MS-16V5, SSID 1462:131e) has
+an RT1316 smart amplifier at 7-bit address 0x10 behind the codec's I2C
+master. Create the amplifier device and bind it as an HDA side codec so
+that the rt1316 side codec driver can manage it. The fixup is also
+available as model "alc274-msi-rt1316" for other machines with the same
+layout.
+
+Tool-generated content: written by an AI coding assistant (Claude Code).
+The COEF layouts and the transaction sequence come from reverse
+engineering Realtek's Windows driver (RTKVHD64.sys) with Ghidra, an AI
+coding assistant doing most of the analysis, and were checked on the
+MS-16V5 with a userspace tool over hwdep (codec and amplifier ID reads,
+register dumps, writes with read-back). Tested: W=1 build, checkpatch
+--strict.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/hda/codecs/realtek/alc269.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
+index 345e8bd..beb9713 100644
+--- a/sound/hda/codecs/realtek/alc269.c
++++ b/sound/hda/codecs/realtek/alc269.c
+@@ -6,6 +6,7 @@
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include "realtek.h"
++#include "realtek_i2c_bridge.h"
+ 
+ /* keep halting ALC5505 DSP, for power saving */
+ #define HALT_REALTEK_ALC5505
+@@ -3324,6 +3325,21 @@ static void yoga7_14arb7_fixup_i2c(struct hda_codec *cdc,
+ 	comp_generic_fixup(cdc, action, "i2c", "INT8866", "-%s:00", 1);
+ }
+ 
++/* RT1316 at 7-bit 0x10 behind the codec I2C master, no ACPI node */
++static void alc274_fixup_msi_rt1316(struct hda_codec *cdc,
++				    const struct hda_fixup *fix, int action)
++{
++	int ret;
++
++	comp_generic_fixup(cdc, action, "snd_hda_codec_realtek_lib", "rt1316",
++			   ".%s.%d", 1);
++	if (action != HDA_FIXUP_ACT_PRE_PROBE)
++		return;
++	ret = realtek_i2c_bridge_add_amp(cdc, "rt1316", 0, 0x10);
++	if (ret)
++		codec_warn(cdc, "RT1316 amplifier device not created: %d\n", ret);
++}
++
+ static void alc256_fixup_acer_sfg16_micmute_led(struct hda_codec *codec,
+ 	const struct hda_fixup *fix, int action)
+ {
+@@ -4174,6 +4190,7 @@ enum {
+ 	ALC236_FIXUP_HP_DMIC,
+ 	ALC245_FIXUP_HP_ENVY_X360_15_FH0XXX,
+ 	ALC236_FIXUP_DELL_HP_POP_NOISE,
++	ALC274_FIXUP_MSI_RT1316,
+ };
+ 
+ /* A special fixup for Lenovo C940 and Yoga Duet 7;
+@@ -6755,6 +6772,10 @@ static const struct hda_fixup alc269_fixups[] = {
+ 		.type = HDA_FIXUP_FUNC,
+ 		.v.func = alc285_fixup_invalidate_dacs,
+ 	},
++	[ALC274_FIXUP_MSI_RT1316] = {
++		.type = HDA_FIXUP_FUNC,
++		.v.func = alc274_fixup_msi_rt1316,
++	},
+ };
+ 
+ static const struct hda_quirk alc269_fixup_tbl[] = {
+@@ -7545,6 +7566,7 @@ static const struct hda_quirk alc269_fixup_tbl[] = {
+ 	SND_PCI_QUIRK(0x144d, 0xc1cc, "Samsung Galaxy Book3 Ultra (NT960XFH)", ALC298_FIXUP_SAMSUNG_AMP_V2_4_AMPS),
+ 	SND_PCI_QUIRK(0x1458, 0x900e, "Gigabyte G5 KF5 (2023)", ALC2XX_FIXUP_HEADSET_MIC),
+ 	SND_PCI_QUIRK(0x1458, 0xfa53, "Gigabyte BXBT-2807", ALC283_FIXUP_HEADSET_MIC),
++	SND_PCI_QUIRK(0x1462, 0x131e, "MSI Stealth GS66 12UHS (MS-16V5)", ALC274_FIXUP_MSI_RT1316),
+ 	SND_PCI_QUIRK(0x1462, 0xb120, "MSI Cubi MS-B120", ALC283_FIXUP_HEADSET_MIC),
+ 	SND_PCI_QUIRK(0x1462, 0xb171, "Cubi N 8GL (MS-B171)", ALC283_FIXUP_HEADSET_MIC),
+ 	SND_PCI_QUIRK(0x152d, 0x1082, "Quanta NL3", ALC269_FIXUP_LIFEBOOK),
+@@ -8087,6 +8109,7 @@ static const struct hda_model_fixup alc269_fixup_models[] = {
+ 	{.id = ALC236_FIXUP_LENOVO_INV_DMIC, .name = "alc236-fixup-lenovo-inv-mic"},
+ 	{.id = ALC2XX_FIXUP_HEADSET_MIC, .name = "alc2xx-fixup-headset-mic"},
+ 	{.id = ALC245_FIXUP_BASS_HP_DAC, .name = "alc245-fixup-bass-hp-dac"},
++	{.id = ALC274_FIXUP_MSI_RT1316, .name = "alc274-msi-rt1316"},
+ 	{}
+ };
+ #define ALC225_STANDARD_PINS \
+-- 
+2.53.0
+

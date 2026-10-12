@@ -89,6 +89,17 @@ The driver is based on the in-review mainline `msi-wmi-platform`
 fan-curve/profile/charge series; our MS-16V5 additions are drafted as patches in
 `msi-wmi-platform/patches-upstream/` for contribution. See `docs/upstream-state.md`.
 
+## AI-generated code
+Much of this repository was written by AI coding assistants (Anthropic Claude via
+Claude Code), directed and reviewed by the maintainer. That includes the Rust
+audio tooling in `audio/`, the RT1316 kernel series in `audio/rt1316-dkms/` and
+most of the reverse-engineering analysis behind them (Ghidra on the owner's own
+Windows driver binaries; not a clean room). Kernel patches carry `Assisted-by:`
+tags and a "Tool-generated content" note per the kernel's
+`Documentation/process/coding-assistants.rst` and `generated-content.rst`; the
+`Signed-off-by` is added by the human submitter only after review. No vendor
+binaries, tables or data files are committed.
+
 ## Disclaimer
 Community project, not affiliated with MSI. It pokes the embedded controller; use at your
 own risk. Licensed GPL-2.0 (full text in `LICENSE`); the kernel-module sources are

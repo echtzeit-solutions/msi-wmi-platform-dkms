@@ -1,0 +1,552 @@
+From 6ffd00f78b194edf5a84506a33ab360bf8a685b1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
+Date: Sun, 11 Oct 2026 19:12:31 +0200
+Subject: [PATCH 2/6] ALSA: hda/realtek: add helpers for the codec-internal I2C
+ master
+
+Several Realtek codecs contain an I2C master driven through processing
+COEFs on the vendor widget. Laptops use it for speaker amplifiers that
+have no ACPI node and no host I2C adapter, e.g. the RT1316 behind the
+ALC274 of the MSI Stealth GS66 12UHS. Existing quirks (Samsung ALC298,
+Huawei MateBook X) write the COEFs one by one, take the COEF lock per
+write and never wait for completion.
+
+Add helpers that run one transaction under the COEF lock, wait for the
+BUSY bit and return read data, with the COEF layouts of the ALC225,
+ALC1220, ALC298 and ALC275 families. On top of them, provide a regmap bus
+so amplifier drivers can be shared with other transports, and a helper
+creating an auxiliary device for an amplifier from a codec fixup.
+
+Tool-generated content: the code and this changelog were written by an
+AI coding assistant (Claude Code). The COEF layouts and the transaction
+sequence come from reverse engineering Realtek's Windows driver
+(RTKVHD64.sys) with Ghidra, an AI coding assistant doing most of the
+analysis, and were checked on the MS-16V5 with a userspace tool over
+hwdep (codec and amplifier ID reads, register dumps, writes with
+read-back). Tested: W=1 build, checkpatch --strict; on hardware through
+the rest of this series.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/hda/codecs/realtek/Kconfig              |   2 +
+ sound/hda/codecs/realtek/Makefile             |   2 +-
+ sound/hda/codecs/realtek/realtek_i2c_bridge.c | 412 ++++++++++++++++++
+ sound/hda/codecs/realtek/realtek_i2c_bridge.h |  61 +++
+ 4 files changed, 476 insertions(+), 1 deletion(-)
+ create mode 100644 sound/hda/codecs/realtek/realtek_i2c_bridge.c
+ create mode 100644 sound/hda/codecs/realtek/realtek_i2c_bridge.h
+
+diff --git a/sound/hda/codecs/realtek/Kconfig b/sound/hda/codecs/realtek/Kconfig
+index cdc6d95..3cc4059 100644
+--- a/sound/hda/codecs/realtek/Kconfig
++++ b/sound/hda/codecs/realtek/Kconfig
+@@ -13,6 +13,8 @@ if SND_HDA_CODEC_REALTEK
+ 
+ config SND_HDA_CODEC_REALTEK_LIB
+ 	tristate
++	select AUXILIARY_BUS
++	select REGMAP
+ 	select SND_HDA_GENERIC
+ 	select SND_HDA_GENERIC_LEDS
+ 	select SND_HDA_SCODEC_COMPONENT
+diff --git a/sound/hda/codecs/realtek/Makefile b/sound/hda/codecs/realtek/Makefile
+index c6ee4e5..e968b3e 100644
+--- a/sound/hda/codecs/realtek/Makefile
++++ b/sound/hda/codecs/realtek/Makefile
+@@ -1,7 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
+ subdir-ccflags-y += -I$(src)/../../common
+ 
+-snd-hda-codec-realtek-lib-y :=	realtek.o
++snd-hda-codec-realtek-lib-y :=	realtek.o realtek_i2c_bridge.o
+ snd-hda-codec-alc260-y :=	alc260.o
+ snd-hda-codec-alc262-y :=	alc262.o
+ snd-hda-codec-alc268-y :=	alc268.o
+diff --git a/sound/hda/codecs/realtek/realtek_i2c_bridge.c b/sound/hda/codecs/realtek/realtek_i2c_bridge.c
+new file mode 100644
+index 0000000..fe13bd2
+--- /dev/null
++++ b/sound/hda/codecs/realtek/realtek_i2c_bridge.c
+@@ -0,0 +1,412 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++//
++// I2C master inside Realtek HD-audio codecs
++//
++// A transaction loads the target address, register address and write data
++// into consecutive processing COEFs of the vendor widget, then writes a
++// control word with GO set. The codec raises BUSY until the transfer is done
++// and leaves read results in the read-data COEFs. Absent targets are not
++// reported: reads return all-ones, so drivers must check a chip ID first.
++//
++
++#include <linux/auxiliary_bus.h>
++#include <linux/iopoll.h>
++#include <linux/regmap.h>
++#include "realtek.h"
++#include "realtek_i2c_bridge.h"
++
++#define BRIDGE_NID		0x20
++#define BRIDGE_CTRL_GO		0x8000
++#define BRIDGE_CTRL_BUSY	0x4000
++/* bus clock selection used for every transfer by the vendor driver */
++#define BRIDGE_CTRL_CLOCK	0x3000
++#define BRIDGE_POLL_US		10
++#define BRIDGE_TIMEOUT_US	5000
++/* longest COEF sequence of one transaction */
++#define BRIDGE_MAX_SEQ		6
++
++struct bridge_coef {
++	u16 idx;
++	u16 val;
++};
++
++/**
++ * struct realtek_i2c_bridge_layout - COEF indices and control word bits
++ * @slave: 7-bit target address
++ * @reg_hi: upper 16 bits of a 4-byte register address, 0 if absent
++ * @reg: register address (lower 16 bits)
++ * @wdata_hi: write data, upper 16 bits
++ * @wdata_lo: write data, lower 16 bits
++ * @ctrl: control word; writing it with GO set starts the transaction
++ * @rdata_hi: read data, upper 16 bits
++ * @rdata_lo: read data, lower 16 bits
++ * @start: start bit; the codec clears it when the transaction completes
++ * @read: read transaction
++ * @addr2: 2-byte register address
++ * @addr4: 4-byte register address
++ * @data2: 2-byte data
++ * @data4: 4-byte data
++ */
++struct realtek_i2c_bridge_layout {
++	u8 slave;
++	u8 reg_hi;
++	u8 reg;
++	u8 wdata_hi;
++	u8 wdata_lo;
++	u8 ctrl;
++	u8 rdata_hi;
++	u8 rdata_lo;
++	u16 start;
++	u16 read;
++	u16 addr2;
++	u16 addr4;
++	u16 data2;
++	u16 data4;
++};
++
++#define ALC225_CTRL_BITS \
++	.start = 0x20, .read = 0x10, \
++	.addr2 = 0x01, .addr4 = 0x03, .data2 = 0x04, .data4 = 0x0c
++
++#define DEFAULT_CTRL_BITS \
++	.start = 0x10, .read = 0x08, \
++	.addr2 = 0x01, .addr4 = 0x21, .data2 = 0x02, .data4 = 0x06
++
++static const struct realtek_i2c_bridge_layout alc225_layout = {
++	.slave = 0x24, .reg_hi = 0x25, .reg = 0x26,
++	.wdata_hi = 0x27, .wdata_lo = 0x28, .ctrl = 0x29,
++	.rdata_hi = 0x2a, .rdata_lo = 0x2b,
++	ALC225_CTRL_BITS,
++};
++
++static const struct realtek_i2c_bridge_layout alc1220_layout = {
++	.slave = 0x27, .reg_hi = 0x28, .reg = 0x29,
++	.wdata_hi = 0x2a, .wdata_lo = 0x2b, .ctrl = 0x2c,
++	.rdata_hi = 0x2d, .rdata_lo = 0x2e,
++	ALC225_CTRL_BITS,
++};
++
++static const struct realtek_i2c_bridge_layout alc298_layout = {
++	.slave = 0x22, .reg_hi = 0x89, .reg = 0x23,
++	.wdata_hi = 0x24, .wdata_lo = 0x25, .ctrl = 0x26,
++	.rdata_hi = 0x27, .rdata_lo = 0x28,
++	DEFAULT_CTRL_BITS,
++};
++
++static const struct realtek_i2c_bridge_layout alc275_layout = {
++	.slave = 0x37, .reg = 0x38,
++	.wdata_hi = 0x2d, .wdata_lo = 0x2e, .ctrl = 0x2f,
++	.rdata_hi = 0x39, .rdata_lo = 0x3a,
++	DEFAULT_CTRL_BITS,
++};
++
++static const struct realtek_i2c_bridge_layout *
++realtek_i2c_bridge_layout_for(struct hda_codec *codec)
++{
++	switch (codec->core.vendor_id) {
++	case 0x10ec1220:
++		return &alc1220_layout;
++	case 0x10ec0225:
++	case 0x10ec0256:
++	case 0x10ec0274:
++	case 0x10ec0287:
++	case 0x10ec0296:
++	case 0x10ec0300:
++	case 0x10ec0700:
++		return &alc225_layout;
++	case 0x10ec0286:
++	case 0x10ec0298:
++		return &alc298_layout;
++	case 0x10ec0275:
++		return &alc275_layout;
++	default:
++		return NULL;
++	}
++}
++
++static int bridge_read_coef(struct hda_codec *codec, u8 idx)
++{
++	unsigned int val;
++	int err;
++
++	err = snd_hda_codec_write(codec, BRIDGE_NID, 0,
++				  AC_VERB_SET_COEF_INDEX, idx);
++	if (err)
++		return err;
++	val = snd_hda_codec_read(codec, BRIDGE_NID, 0, AC_VERB_GET_PROC_COEF, 0);
++	if (val == -1)
++		return -EIO;
++	return val & 0xffff;
++}
++
++/* writes (index, value) pairs, using index auto-increment for runs */
++static int bridge_write_coefs(struct hda_codec *codec,
++			      const struct bridge_coef *seq, unsigned int n)
++{
++	unsigned int i, next = -1;
++	int err;
++
++	for (i = 0; i < n; i++) {
++		if (seq[i].idx != next) {
++			err = snd_hda_codec_write(codec, BRIDGE_NID, 0,
++						  AC_VERB_SET_COEF_INDEX,
++						  seq[i].idx);
++			if (err)
++				return err;
++		}
++		err = snd_hda_codec_write(codec, BRIDGE_NID, 0,
++					  AC_VERB_SET_PROC_COEF, seq[i].val);
++		if (err)
++			return err;
++		next = seq[i].idx + 1;
++	}
++	return 0;
++}
++
++static int bridge_wait_idle(const struct realtek_i2c_bridge *bridge)
++{
++	int ctrl, err;
++
++	err = read_poll_timeout(bridge_read_coef, ctrl,
++				ctrl < 0 || !(ctrl & BRIDGE_CTRL_BUSY),
++				BRIDGE_POLL_US, BRIDGE_TIMEOUT_US, false,
++				bridge->codec, bridge->layout->ctrl);
++	if (err)
++		return err;
++	return ctrl < 0 ? ctrl : 0;
++}
++
++static u16 width_bits(u8 bytes, u16 two, u16 four)
++{
++	return bytes == 4 ? four : bytes == 2 ? two : 0;
++}
++
++static u16 bridge_ctrl_word(const struct realtek_i2c_bridge *bridge, bool read)
++{
++	const struct realtek_i2c_bridge_layout *l = bridge->layout;
++
++	return BRIDGE_CTRL_GO | BRIDGE_CTRL_CLOCK | l->start |
++	       (read ? l->read : 0) |
++	       width_bits(bridge->addr_bytes, l->addr2, l->addr4) |
++	       width_bits(bridge->data_bytes, l->data2, l->data4);
++}
++
++static u32 width_mask(u8 bytes)
++{
++	return bytes == 4 ? U32_MAX : BIT(bytes * 8) - 1;
++}
++
++static int bridge_xfer(const struct realtek_i2c_bridge *bridge, bool read,
++		       u32 reg, u32 *val)
++{
++	const struct realtek_i2c_bridge_layout *l = bridge->layout;
++	struct hda_codec *codec = bridge->codec;
++	struct bridge_coef seq[BRIDGE_MAX_SEQ];
++	unsigned int n = 0;
++	int lo, hi = 0, err;
++
++	if (reg & ~width_mask(l->reg_hi ? bridge->addr_bytes : 2) ||
++	    (!read && *val & ~width_mask(bridge->data_bytes)))
++		return -EINVAL;
++
++	seq[n++] = (struct bridge_coef){ l->slave, bridge->addr7 };
++	if (bridge->addr_bytes == 4 && l->reg_hi)
++		seq[n++] = (struct bridge_coef){ l->reg_hi, upper_16_bits(reg) };
++	seq[n++] = (struct bridge_coef){ l->reg, lower_16_bits(reg) };
++	if (!read) {
++		seq[n++] = (struct bridge_coef){ l->wdata_hi, upper_16_bits(*val) };
++		seq[n++] = (struct bridge_coef){ l->wdata_lo, lower_16_bits(*val) };
++	}
++	seq[n++] = (struct bridge_coef){ l->ctrl, bridge_ctrl_word(bridge, read) };
++
++	guard(coef_mutex)(codec);
++	err = bridge_wait_idle(bridge);
++	if (err)
++		return err;
++	err = bridge_write_coefs(codec, seq, n);
++	if (err)
++		return err;
++	err = bridge_wait_idle(bridge);
++	if (err || !read)
++		return err;
++
++	lo = bridge_read_coef(codec, l->rdata_lo);
++	if (lo < 0)
++		return lo;
++	if (bridge->data_bytes == 4) {
++		hi = bridge_read_coef(codec, l->rdata_hi);
++		if (hi < 0)
++			return hi;
++	}
++	*val = ((u32)hi << 16 | lo) & width_mask(bridge->data_bytes);
++	return 0;
++}
++
++static bool valid_width(u8 bytes)
++{
++	return bytes == 1 || bytes == 2 || bytes == 4;
++}
++
++/**
++ * realtek_i2c_bridge_init - describe a target behind the codec I2C master
++ * @bridge: filled in on success
++ * @codec: Realtek codec driven by a Realtek codec driver (uses its COEF lock)
++ * @addr7: 7-bit I2C address of the target
++ * @addr_bytes: register address width (1, 2 or 4)
++ * @data_bytes: register data width (1, 2 or 4)
++ *
++ * Return: 0, -ENODEV if the codec has no known I2C master or -EINVAL for
++ * unsupported widths or addresses.
++ */
++int realtek_i2c_bridge_init(struct realtek_i2c_bridge *bridge,
++			    struct hda_codec *codec, u16 addr7,
++			    u8 addr_bytes, u8 data_bytes)
++{
++	const struct realtek_i2c_bridge_layout *layout;
++
++	layout = realtek_i2c_bridge_layout_for(codec);
++	if (!layout)
++		return -ENODEV;
++	if (addr7 > 0x7f || !valid_width(addr_bytes) || !valid_width(data_bytes))
++		return -EINVAL;
++
++	*bridge = (struct realtek_i2c_bridge) {
++		.codec = codec,
++		.layout = layout,
++		.addr7 = addr7,
++		.addr_bytes = addr_bytes,
++		.data_bytes = data_bytes,
++	};
++	return 0;
++}
++EXPORT_SYMBOL_NS_GPL(realtek_i2c_bridge_init, "SND_HDA_CODEC_REALTEK");
++
++/**
++ * realtek_i2c_bridge_read - read a target register
++ * @bridge: target
++ * @reg: register address
++ * @val: register value on success
++ *
++ * Holds the codec COEF lock for the whole transaction and keeps the codec
++ * powered (see coef_mutex_lock()).
++ *
++ * Return: 0, -ETIMEDOUT if the I2C master stays busy, -EINVAL for an address
++ * wider than the target's, or a verb error.
++ */
++int realtek_i2c_bridge_read(const struct realtek_i2c_bridge *bridge,
++			    u32 reg, u32 *val)
++{
++	return bridge_xfer(bridge, true, reg, val);
++}
++EXPORT_SYMBOL_NS_GPL(realtek_i2c_bridge_read, "SND_HDA_CODEC_REALTEK");
++
++/**
++ * realtek_i2c_bridge_write - write a target register
++ * @bridge: target
++ * @reg: register address
++ * @val: value
++ *
++ * Return: as realtek_i2c_bridge_read(); -EINVAL also for a value wider than
++ * the target's data width.
++ */
++int realtek_i2c_bridge_write(const struct realtek_i2c_bridge *bridge,
++			     u32 reg, u32 val)
++{
++	return bridge_xfer(bridge, false, reg, &val);
++}
++EXPORT_SYMBOL_NS_GPL(realtek_i2c_bridge_write, "SND_HDA_CODEC_REALTEK");
++
++static int bridge_reg_read(void *context, unsigned int reg, unsigned int *val)
++{
++	u32 v;
++	int err;
++
++	err = realtek_i2c_bridge_read(context, reg, &v);
++	if (!err)
++		*val = v;
++	return err;
++}
++
++static int bridge_reg_write(void *context, unsigned int reg, unsigned int val)
++{
++	return realtek_i2c_bridge_write(context, reg, val);
++}
++
++static const struct regmap_bus realtek_i2c_bridge_regmap_bus = {
++	.reg_read = bridge_reg_read,
++	.reg_write = bridge_reg_write,
++};
++
++/**
++ * realtek_i2c_bridge_regmap_init - regmap for a target behind the I2C master
++ * @dev: device owning the regmap (devm)
++ * @codec: Realtek codec owning the bridge
++ * @addr7: 7-bit I2C address of the target
++ * @config: regmap configuration; reg_bits and val_bits select the widths
++ *
++ * The codec must stay bound while the regmap exists, e.g. @dev is a child of
++ * the codec device.
++ *
++ * Return: the regmap or an ERR_PTR().
++ */
++struct regmap *realtek_i2c_bridge_regmap_init(struct device *dev,
++					      struct hda_codec *codec,
++					      u16 addr7,
++					      const struct regmap_config *config)
++{
++	struct realtek_i2c_bridge *bridge;
++	int err;
++
++	if (config->reg_bits % 8 || config->val_bits % 8)
++		return ERR_PTR(-EINVAL);
++
++	bridge = devm_kzalloc(dev, sizeof(*bridge), GFP_KERNEL);
++	if (!bridge)
++		return ERR_PTR(-ENOMEM);
++	err = realtek_i2c_bridge_init(bridge, codec, addr7,
++				      config->reg_bits / 8,
++				      config->val_bits / 8);
++	if (err)
++		return ERR_PTR(err);
++
++	return devm_regmap_init(dev, &realtek_i2c_bridge_regmap_bus, bridge,
++				config);
++}
++EXPORT_SYMBOL_NS_GPL(realtek_i2c_bridge_regmap_init, "SND_HDA_CODEC_REALTEK");
++
++/**
++ * realtek_i2c_bridge_add_amp - create a device for an amp behind the bridge
++ * @codec: Realtek codec owning the bridge
++ * @name: device name, matched by the amp driver
++ * @index: amp index, also the hda_component index
++ * @addr7: 7-bit I2C address of the amp
++ *
++ * Creates auxiliary device "snd_hda_codec_realtek_lib.<name>.<index>" with
++ * &struct realtek_i2c_bridge_amp_pdata, removed when the codec driver unbinds.
++ * Call from a HDA_FIXUP_ACT_PRE_PROBE fixup.
++ *
++ * Return: 0 or a negative error code.
++ */
++int realtek_i2c_bridge_add_amp(struct hda_codec *codec, const char *name,
++			       int index, u16 addr7)
++{
++	struct device *dev = hda_codec_dev(codec);
++	struct realtek_i2c_bridge_amp_pdata *pdata;
++
++	if (!realtek_i2c_bridge_layout_for(codec))
++		return -ENODEV;
++	if (addr7 > 0x7f)
++		return -EINVAL;
++
++	pdata = devm_kzalloc(dev, sizeof(*pdata), GFP_KERNEL);
++	if (!pdata)
++		return -ENOMEM;
++	pdata->codec = codec;
++	pdata->addr7 = addr7;
++
++	if (!__devm_auxiliary_device_create(dev, KBUILD_MODNAME, name, pdata,
++					    index))
++		return -ENODEV;
++	return 0;
++}
++EXPORT_SYMBOL_NS_GPL(realtek_i2c_bridge_add_amp, "SND_HDA_CODEC_REALTEK");
+diff --git a/sound/hda/codecs/realtek/realtek_i2c_bridge.h b/sound/hda/codecs/realtek/realtek_i2c_bridge.h
+new file mode 100644
+index 0000000..a96aaa9
+--- /dev/null
++++ b/sound/hda/codecs/realtek/realtek_i2c_bridge.h
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * I2C master inside Realtek HD-audio codecs
++ *
++ * Several Realtek codecs (ALC225 family, ALC298, ALC1220, ALC275) contain an
++ * I2C master driven through processing COEFs on the vendor widget. Speaker
++ * amplifiers behind it are invisible to the host: no ACPI node, no host I2C
++ * adapter. These helpers run single transactions on it and expose an amp as
++ * a regmap and as an auxiliary device for a side-codec driver.
++ */
++
++#ifndef __HDA_REALTEK_I2C_BRIDGE_H
++#define __HDA_REALTEK_I2C_BRIDGE_H
++
++#include <linux/regmap.h>
++#include <linux/types.h>
++
++struct hda_codec;
++struct realtek_i2c_bridge_layout;
++
++/**
++ * struct realtek_i2c_bridge - one target behind the codec I2C master
++ * @codec: the Realtek codec owning the bridge
++ * @layout: COEF layout of the codec family
++ * @addr7: 7-bit I2C address of the target
++ * @addr_bytes: register address width (1, 2 or 4)
++ * @data_bytes: register data width (1, 2 or 4)
++ */
++struct realtek_i2c_bridge {
++	struct hda_codec *codec;
++	const struct realtek_i2c_bridge_layout *layout;
++	u16 addr7;
++	u8 addr_bytes;
++	u8 data_bytes;
++};
++
++/**
++ * struct realtek_i2c_bridge_amp_pdata - platform data of a bridge amp device
++ * @codec: the Realtek codec owning the bridge
++ * @addr7: 7-bit I2C address of the amp
++ */
++struct realtek_i2c_bridge_amp_pdata {
++	struct hda_codec *codec;
++	u16 addr7;
++};
++
++int realtek_i2c_bridge_init(struct realtek_i2c_bridge *bridge,
++			    struct hda_codec *codec, u16 addr7,
++			    u8 addr_bytes, u8 data_bytes);
++int realtek_i2c_bridge_read(const struct realtek_i2c_bridge *bridge,
++			    u32 reg, u32 *val);
++int realtek_i2c_bridge_write(const struct realtek_i2c_bridge *bridge,
++			     u32 reg, u32 val);
++struct regmap *realtek_i2c_bridge_regmap_init(struct device *dev,
++					      struct hda_codec *codec,
++					      u16 addr7,
++					      const struct regmap_config *config);
++int realtek_i2c_bridge_add_amp(struct hda_codec *codec, const char *name,
++			       int index, u16 addr7);
++
++#endif /* __HDA_REALTEK_I2C_BRIDGE_H */
+-- 
+2.53.0
+

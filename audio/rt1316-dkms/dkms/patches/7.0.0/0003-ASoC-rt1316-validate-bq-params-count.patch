@@ -1,0 +1,59 @@
+From 79ff0302bc71e1af0d99e565408cdaa78f87d5d7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
+Date: Sun, 11 Oct 2026 21:28:36 +0200
+Subject: [PATCH 3/6] ASoC: rt1316: validate bq-params count
+
+The realtek,bq-params property is a list of (reg low, reg high, value)
+byte triplets and rt1316_apply_bq_params() steps through it three bytes
+at a time. If realtek,bq-params-cnt is not a multiple of 3, the last
+iteration reads one or two bytes past the end of the allocated buffer
+and writes the result to the chip. If the allocation fails, the loop
+dereferences a NULL buffer, and if the array cannot be read it writes
+zeros to register 0.
+
+Reject a count that is not a multiple of 3 and drop the parameters on
+any parse error, so that rt1316_apply_bq_params() writes nothing.
+Probe is still not failed, as before.
+
+Tool-generated content: the change and this changelog were written by AI
+coding assistants (Claude Code) after an AI review of the driver found
+the out-of-bounds read. Tested: W=1 build of snd-soc-rt1316-sdw,
+checkpatch --strict. Not tested on SoundWire hardware.
+
+Assisted-by: Claude:claude-sonnet-5-5
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/soc/codecs/rt1316-sdw.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/codecs/rt1316-sdw.c b/sound/soc/codecs/rt1316-sdw.c
+index 20fc157..dfe81f8 100644
+--- a/sound/soc/codecs/rt1316-sdw.c
++++ b/sound/soc/codecs/rt1316-sdw.c
+@@ -573,7 +573,12 @@ static int rt1316_sdw_parse_dt(struct rt1316_sdw_priv *rt1316, struct device *de
+ 	int ret = 0;
+ 
+ 	device_property_read_u32(dev, "realtek,bq-params-cnt", &rt1316->bq_params_cnt);
+-	if (rt1316->bq_params_cnt) {
++	if (rt1316->bq_params_cnt % 3) {
++		/* the parameters are (reg low, reg high, value) triplets */
++		dev_err(dev, "%s: realtek,bq-params-cnt %u is not a multiple of 3\n",
++			__func__, rt1316->bq_params_cnt);
++		ret = -EINVAL;
++	} else if (rt1316->bq_params_cnt) {
+ 		rt1316->bq_params = devm_kzalloc(dev, rt1316->bq_params_cnt, GFP_KERNEL);
+ 		if (!rt1316->bq_params) {
+ 			dev_err(dev, "%s: Could not allocate bq_params memory\n", __func__);
+@@ -584,6 +589,9 @@ static int rt1316_sdw_parse_dt(struct rt1316_sdw_priv *rt1316, struct device *de
+ 				dev_err(dev, "%s: Could not read list of realtek,bq-params\n", __func__);
+ 		}
+ 	}
++	/* rt1316_apply_bq_params() must not use a missing or partial list */
++	if (ret)
++		rt1316->bq_params_cnt = 0;
+ 
+ 	dev_dbg(dev, "bq_params_cnt=%d\n", rt1316->bq_params_cnt);
+ 	return ret;
+-- 
+2.53.0
+

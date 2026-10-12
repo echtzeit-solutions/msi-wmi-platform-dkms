@@ -1,0 +1,61 @@
+From 5bcbf9cbe764cfa71ccf587ad71504d48f526a55 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
+Date: Mon, 12 Oct 2026 07:56:36 +0200
+Subject: [PATCH 1/6] ASoC: hdac_hda: remove the codec driver before dropping
+ the link
+
+hdac_hda_codec_remove() disables runtime PM and puts the HDA link
+before it calls the codec driver's remove callback. By then the codec
+no longer answers verbs, so a codec driver cannot touch the codec in
+its remove path. The legacy HDA bus, hda_codec_driver_remove(), calls
+the same callback with the link up and runtime PM still enabled, and
+hdac_hda's own probe error path also removes the driver before putting
+the link.
+
+This matters for side codecs behind a codec-internal I2C master: the
+Realtek bridge is driven through COEF verbs, so an amplifier driver
+that restores the amplifier when it is unbound fails with -EIO under
+SOF, while it works under snd-hda-intel:
+
+  snd_hda_scodec_rt1316 ...: power on failed: -5
+
+Call the remove callback first, then disable runtime PM and put the
+link, as on the legacy bus.
+
+Tool-generated content: the change and this changelog were written by an
+AI coding assistant (Claude Code) while debugging the error above on an
+MSI Stealth GS66 12UHS (SOF, ALC274 + RT1316). Tested: module build;
+hardware test pending.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/soc/codecs/hdac_hda.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/codecs/hdac_hda.c b/sound/soc/codecs/hdac_hda.c
+index 680e341..69aeac7 100644
+--- a/sound/soc/codecs/hdac_hda.c
++++ b/sound/soc/codecs/hdac_hda.c
+@@ -555,12 +555,16 @@ static void hdac_hda_codec_remove(struct snd_soc_component *component)
+ 		return;
+ 	}
+ 
+-	pm_runtime_disable(&hdev->dev);
+-	snd_hdac_ext_bus_link_put(hdev->bus, hlink);
+-
++	/*
++	 * The codec driver may still access the codec while it is removed,
++	 * as on the legacy HDA bus: keep the link up and runtime PM working.
++	 */
+ 	if (driver->ops->remove)
+ 		driver->ops->remove(codec);
+ 
++	pm_runtime_disable(&hdev->dev);
++	snd_hdac_ext_bus_link_put(hdev->bus, hlink);
++
+ 	snd_hda_codec_cleanup_for_unbind(codec);
+ }
+ 
+-- 
+2.53.0
+
