@@ -754,8 +754,11 @@ static int msi_curves_snapshot(struct msi_wmi_platform_data *data,
 		slot[0] = msi_ec_curve_tables[i].subfeature;
 		ret = msi_wmi_platform_query_unlocked(data, msi_ec_curve_tables[i].get,
 						      slot, MSI_EC_CURVE_TABLE_SIZE);
-		if (ret < 0)
+		if (ret < 0) {
+			dev_warn(&data->wdev->dev, "failed to read %s curve table: %d\n",
+				 msi_ec_curve_tables[i].name, ret);
 			return ret;
+		}
 	}
 
 	return 0;
@@ -775,8 +778,11 @@ static int msi_curves_restore(struct msi_wmi_platform_data *data,
 		buffer[0] = msi_ec_curve_tables[i].subfeature;
 		ret = msi_wmi_platform_query_unlocked(data, msi_ec_curve_tables[i].set,
 						      buffer, sizeof(buffer));
-		if (ret < 0)
+		if (ret < 0) {
+			dev_warn(&data->wdev->dev, "failed to write %s curve table: %d\n",
+				 msi_ec_curve_tables[i].name, ret);
 			return ret;
+		}
 	}
 
 	return 0;
@@ -790,6 +796,33 @@ static int msi_wmi_platform_curves_save(struct msi_wmi_platform_data *data)
 static int msi_wmi_platform_curves_load(struct msi_wmi_platform_data *data)
 {
 	return msi_curves_restore(data, &data->factory_curves);
+}
+
+/*
+ * Read-modify-write the flags byte of a Get/Set_AP subfeature. Byte 0 is the
+ * subfeature selector going in and EC payload coming out, so it is set right
+ * before each call. Caller holds wmi_lock.
+ */
+static int msi_ap_update(struct msi_wmi_platform_data *data, u8 subfeature,
+			 u8 mask, bool set)
+{
+	u8 buffer[32] = { };
+	int ret;
+
+	buffer[0] = subfeature;
+	ret = msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_GET_AP, buffer,
+					      sizeof(buffer));
+	if (ret < 0)
+		return ret;
+
+	if (set)
+		buffer[MSI_PLATFORM_AP_FAN_FLAGS_OFFSET] |= mask;
+	else
+		buffer[MSI_PLATFORM_AP_FAN_FLAGS_OFFSET] &= ~mask;
+
+	buffer[0] = subfeature;
+	return msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_SET_AP, buffer,
+					       sizeof(buffer));
 }
 
 
@@ -862,39 +895,19 @@ static int msi_wmi_platform_write(struct device *dev, enum hwmon_sensor_types ty
 				  int channel, long val)
 {
 	struct msi_wmi_platform_data *data = dev_get_drvdata(dev);
-	u8 buffer[32] = { };
 	int ret;
 
 	switch (type) {
 	case hwmon_pwm:
 		switch (attr) {
 		case hwmon_pwm_enable:
+			if (val != 1 && val != 2)
+				return -EINVAL;
+
 			guard(mutex)(&data->wmi_lock);
 
-			buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
-			ret = msi_wmi_platform_query_unlocked(
-				data, MSI_PLATFORM_GET_AP, buffer,
-				sizeof(buffer));
-			if (ret < 0)
-				return ret;
-
-			buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
-			switch (val) {
-			case 1:
-				buffer[MSI_PLATFORM_AP_FAN_FLAGS_OFFSET] |=
-					MSI_PLATFORM_AP_ENABLE_FAN_TABLES;
-				break;
-			case 2:
-				buffer[MSI_PLATFORM_AP_FAN_FLAGS_OFFSET] &=
-					~MSI_PLATFORM_AP_ENABLE_FAN_TABLES;
-				break;
-			default:
-				return -EINVAL;
-			}
-
-			ret = msi_wmi_platform_query_unlocked(
-				data, MSI_PLATFORM_SET_AP, buffer,
-				sizeof(buffer));
+			ret = msi_ap_update(data, MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE,
+					    MSI_PLATFORM_AP_ENABLE_FAN_TABLES, val == 1);
 			if (ret < 0)
 				return ret;
 
@@ -1734,8 +1747,14 @@ static int msi_feat_profile_setup(struct msi_wmi_platform_data *data)
 
 static int msi_feat_profile_resume(struct msi_wmi_platform_data *data)
 {
-	msi_wmi_platform_profile_apply(data, data->cur_profile);
-	return 0;
+	int ret;
+
+	ret = msi_wmi_platform_profile_apply(data, data->cur_profile);
+	if (ret < 0)
+		dev_warn(&data->wdev->dev, "failed to re-apply platform profile %d: %d\n",
+			 data->cur_profile, ret);
+
+	return ret;
 }
 
 static int msi_feat_charge_detect(struct msi_wmi_platform_data *data)
@@ -1789,7 +1808,8 @@ static void msi_feat_fan_curves_remove(struct msi_wmi_platform_data *data)
  */
 static int msi_feat_fan_curves_suspend(struct msi_wmi_platform_data *data)
 {
-	u8 buffer[MSI_EC_CURVE_TABLE_SIZE] = { MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE };
+	u8 buffer[MSI_EC_CURVE_TABLE_SIZE] = { };
+	int ret;
 
 	guard(mutex)(&data->wmi_lock);
 
@@ -1799,14 +1819,19 @@ static int msi_feat_fan_curves_suspend(struct msi_wmi_platform_data *data)
 	 */
 	data->fan_tables_enabled = false;
 
-	if (msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_GET_AP, buffer,
-					    sizeof(buffer)) < 0)
-		return 0;
+	buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
+	ret = msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_GET_AP, buffer,
+					      sizeof(buffer));
+	if (ret < 0) {
+		dev_warn(&data->wdev->dev, "failed to read fan mode: %d\n", ret);
+		return ret;
+	}
 	if (!(buffer[MSI_PLATFORM_AP_FAN_FLAGS_OFFSET] & MSI_PLATFORM_AP_ENABLE_FAN_TABLES))
 		return 0;
 
-	if (msi_curves_snapshot(data, &data->saved_curves) < 0)
-		return 0;
+	ret = msi_curves_snapshot(data, &data->saved_curves);
+	if (ret < 0)
+		return ret;
 
 	data->fan_tables_enabled = true;
 	return 0;
@@ -1814,24 +1839,28 @@ static int msi_feat_fan_curves_suspend(struct msi_wmi_platform_data *data)
 
 static int msi_feat_fan_curves_resume(struct msi_wmi_platform_data *data)
 {
-	u8 buffer[MSI_EC_CURVE_TABLE_SIZE];
+	int ret, err;
 
 	if (!data->fan_tables_enabled)
 		return 0;
 
 	guard(mutex)(&data->wmi_lock);
 
-	msi_curves_restore(data, &data->saved_curves);
+	/*
+	 * Best effort, as before: re-enable the fan tables even if a curve
+	 * table failed to restore. msi_curves_restore() names the table.
+	 */
+	ret = msi_curves_restore(data, &data->saved_curves);
 
-	buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
-	if (!msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_GET_AP, buffer,
-					     sizeof(buffer))) {
-		buffer[0] = MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE;
-		buffer[MSI_PLATFORM_AP_FAN_FLAGS_OFFSET] |= MSI_PLATFORM_AP_ENABLE_FAN_TABLES;
-		msi_wmi_platform_query_unlocked(data, MSI_PLATFORM_SET_AP, buffer,
-						sizeof(buffer));
+	err = msi_ap_update(data, MSI_PLATFORM_AP_SUBFEATURE_FAN_MODE,
+			    MSI_PLATFORM_AP_ENABLE_FAN_TABLES, true);
+	if (err < 0) {
+		dev_warn(&data->wdev->dev, "failed to re-enable fan tables: %d\n", err);
+		if (!ret)
+			ret = err;
 	}
-	return 0;
+
+	return ret;
 }
 
 /*
@@ -2121,21 +2150,43 @@ static int msi_wmi_platform_suspend(struct device *dev)
 {
 	struct msi_wmi_platform_data *data = dev_get_drvdata(dev);
 	unsigned int fid;
+	int ret;
 
-	for_each_set_bit(fid, data->features, MSI_FEAT_COUNT)
-		if (msi_features[fid].suspend)
-			msi_features[fid].suspend(data);
+	/*
+	 * A failed snapshot only costs that feature its restore on resume;
+	 * aborting system sleep over it would be worse. Log and carry on.
+	 */
+	for_each_set_bit(fid, data->features, MSI_FEAT_COUNT) {
+		if (!msi_features[fid].suspend)
+			continue;
+		ret = msi_features[fid].suspend(data);
+		if (ret < 0)
+			dev_warn(dev, "feature %s suspend failed: %d\n",
+				 msi_features[fid].name, ret);
+	}
 
 	return 0;
 }
 
+/*
+ * Re-apply every feature's state, continuing past failures so one broken
+ * feature does not cost the others their restore. Errors are logged, not
+ * propagated: system resume carries on either way, and a callback error would
+ * only add a generic PM-core failure report on top of the specific messages.
+ */
 static void msi_wmi_platform_state_reapply(struct msi_wmi_platform_data *data)
 {
 	unsigned int fid;
+	int ret;
 
-	for_each_set_bit(fid, data->features, MSI_FEAT_COUNT)
-		if (msi_features[fid].resume)
-			msi_features[fid].resume(data);
+	for_each_set_bit(fid, data->features, MSI_FEAT_COUNT) {
+		if (!msi_features[fid].resume)
+			continue;
+		ret = msi_features[fid].resume(data);
+		if (ret < 0)
+			dev_err(&data->wdev->dev, "feature %s resume failed: %d\n",
+				msi_features[fid].name, ret);
+	}
 }
 
 /*
