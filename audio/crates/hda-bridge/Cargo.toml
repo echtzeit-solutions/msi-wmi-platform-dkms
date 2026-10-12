@@ -1,0 +1,19 @@
+[package]
+name = "hda-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+# Simulated codec for downstream tests.
+testutil = []
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+nix.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "rtam"
+description = "RTAM tuning firmware file: encoder/parser for the rt1316_hda request_firmware() blob"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rtkampi = { path = "../rtkampi" }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rtaiodat = { path = "../rtaiodat" }

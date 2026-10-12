@@ -1,0 +1,15 @@
+[package]
+name = "rtaiodat"
+description = "Parser for the Realtek HD Audio tuning database RTAIODAT.DAT (MDTR container)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

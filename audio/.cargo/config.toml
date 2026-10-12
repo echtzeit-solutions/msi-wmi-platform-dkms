@@ -1,0 +1,3 @@
+[alias]
+# Strict lint gate used by every bead and QA review: warnings are errors.
+lint = "clippy --workspace --all-targets --offline -- -D warnings"

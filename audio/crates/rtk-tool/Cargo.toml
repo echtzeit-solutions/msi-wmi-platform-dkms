@@ -1,0 +1,29 @@
+[package]
+name = "rtk-tool"
+description = "rtk: inspect Realtek RTAIODAT tuning data, emit kernel tables, decode codec I2C bridge traces"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rtk"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+nix.workspace = true
+rtaiodat = { path = "../rtaiodat" }
+rtkampi = { path = "../rtkampi" }
+rtam = { path = "../rtam" }
+hda-bridge = { path = "../hda-bridge" }
+
+[dev-dependencies]
+hda-bridge = { path = "../hda-bridge", features = ["testutil"] }
