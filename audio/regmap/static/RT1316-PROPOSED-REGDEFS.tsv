@@ -1,0 +1,51 @@
+addr	name	bits	meaning	provenance	confidence	evidence
+0xc082	STATUS_C082.PROT_ACTIVE	7	reads 1 while c00b b3 (PROTECTION_ON clock enable) is set; status, read-only	measured+inferred	medium	audio/regmap/bitexp-2026-10-13/results.jsonl variants c00b=af/bf (c082=bb) vs c00b=b7, base a7 (c082=3b)
+0xc080	STATUS_C080	7:0	constant 0x40 in every captured state; candidate status/ADC readback	measured	low	bitexp/loudtest status_playing (643 samples); RT1316-REGISTERS.md:181
+0xc081	STATUS_C081	7:0	constant 0x2f	measured	low	same
+0xc083	STATUS_C083	7:0	constant 0x02	measured	low	same
+0xc400	MEAS_C400	7:0	constant 0x40; upstream readable	measured	low	RT1316-REGISTERS.md:253
+0xc401	MEAS_C401	7:0	constant 0x0c	measured	low	RT1316-REGISTERS.md:254
+0xc402	MEAS_C402	7:0	0x80 (with c404, c406 the same)	measured	low	RT1316-REGISTERS.md:255
+0xc404	MEAS_C404	7:0	0x80	measured	low	RT1316-REGISTERS.md:255
+0xc406	MEAS_C406	7:0	0x80	measured	low	RT1316-REGISTERS.md:255
+0xc408	MEAS_C408	7:0	high byte of 16-bit 0x02e1, constant under load	measured	low	poll-temp.txt; bitexp status
+0xc409	MEAS_C409	7:0	low byte of 0x02e1	measured	low	same
+0xc40b	MEAS_C40B	7:0	0x01	measured	low	RT1316-REGISTERS.md:257
+0xc40d	MEAS_C40D (rename from temp candidate)	7:0	0x3a constant over 90 s polling, 3 min pink noise and PROTECTION_ON; no source reads it; do NOT call it a temperature	measured+decompiled(negative)	medium	snapshots-2026-10-13/poll-temp.txt; no read in RTKVHD64/APO/DAT
+0xc428	MEAS_C427_LO	7:0	second byte of c427-c428 (0x1f); upstream marks volatile	sibling(own-chip SDW)+measured	medium	linux-upstream rt1316-sdw.c:174
+0xc002	CLK_C002	7:0	upstream default 0x00; never written by vendor; untested by sweep	sibling(own-chip SDW)	low	rt1316-sdw.c:26
+0xc00c	CLK_C00C	7:0	upstream default 0x00; untested	sibling(own-chip SDW)	low	rt1316-sdw.c:36
+0xc00d	CLK_C00D	7:0	upstream default 0x00; untested	sibling(own-chip SDW)	low	rt1316-sdw.c:37
+0xc00e	CLK_C00E	7:0	upstream default 0x00; untested	sibling(own-chip SDW)	low	rt1316-sdw.c:38
+0xc011	DAC_C011	7:0	upstream writes 0x00 in "for IV sense" block; default 0x00; untested	sibling(own-chip SDW)	low	rt1316-sdw.c:41,126
+0xc070	RX_DATA_SEL? (candidate)	1:0	RX channel select candidate by RT1308-SDW analogy (0xc000|DATA_PATH<<4, LR/LL/RL/RR); reads 0, never bit-tested	sibling(rt1308-sdw)	low	linux-upstream rt1308-sdw.c:375-383; rt1316-regmap-full.txt c070=00
+0xc094	TX_DAC_SLOT? .HI	6:4	3-bit field, live 1; RT1318 TDM_CTRL9 TX_L_DAC1_1[6:4] shape; RT1308 I2S_TX_DAC_SET follows IV_SENSE; no effect on 2-slot playback when changed live	sibling(rt1318,rt1308)+measured	low	rt1316.rs WRITABLE (0xc094,0xff,0x77); rt1318.h:276-279; rt1308.h:38-39; bitexp c094=* variants
+0xc094	TX_DAC_SLOT? .LO	2:0	3-bit field, live 0; see above	sibling(rt1318,rt1308)+measured	low	same
+0xc0b0	IV_ROUTE_C0B0	6:4,2:0	upstream writes 0x77 in "for IV sense" (SDW); I2S V/I works with 0x00; possible SDW-only IV routing nibbles	sibling(own-chip SDW)+measured	low	rt1316-sdw.c:125; RT1316-REGISTERS.md:201
+0xcf00	SCRATCH_CF00	7:0	upstream readable; rt1308-sdw uses cf01 as driver-owned scratch/hibernation flag	sibling	low	rt1316-sdw.c:151; rt1308-sdw.c (cf01=1 after init)
+0xcf01	SCRATCH_CF01	7:0	as cf00; candidate state-loss sentinel	sibling(rt1308-sdw)	low	rt1308-sdw.c io_init "regmap_write(0xcf01, 0x01)"
+0xcf03	SCRATCH_CF03	7:0	as cf00	sibling	low	rt1316-sdw.c:151
+0xd001	SDW_D001	7:0	upstream writes 0x03 (pair d001/d002 = 0x03bf, d003/d004 = 0x03bf); live 0x03	sibling(own-chip SDW)+measured	low	rt1316-sdw.c:138-141; RT1316-REGISTERS.md:82
+0xd002	SDW_D002	7:0	upstream 0xbf; live 0xff	sibling(own-chip SDW)+measured	low	same
+0xd003	SDW_D003	7:0	upstream 0x03; live 0x03	sibling(own-chip SDW)+measured	low	same
+0xd102	STATUS_D102	7:0	upstream volatile (hardware-updated status); upstream default 0x30	sibling(own-chip SDW)	medium	rt1316-sdw.c:60,175
+0x2232	SDW_2232	7:0	upstream 0x80 "for IV sense"; SDW-only	sibling(own-chip SDW)	low	rt1316-sdw.c:124
+0x2f0a	SDW_2F0A	7:0	upstream 0x00; readable	sibling(own-chip SDW)	low	rt1316-sdw.c:90,147
+0x2f36	SDW_2F36	7:0	upstream 0x8e; readable	sibling(own-chip SDW)	low	rt1316-sdw.c:93,148
+0x2f55	SDW_2F55	7:0	upstream 0x03 (rt1017 0x02, rt1318 0x22); SDW IP	sibling	low	rt1316-sdw.c:117; rt1017-sdca-sdw.c:130; rt1318-sdw.c:159
+0x3101	SDW_3101	7:0	upstream 0x00 "for IV sense"	sibling(own-chip SDW)	low	rt1316-sdw.c:129
+0x3202	SDW_3202	7:0	upstream 0x02 (rt1318 default 0x00)	sibling	low	rt1316-sdw.c:119; rt1318-sdw.c:166
+0x3203	SDW_DP_3203..320E	7:0	upstream readable range 0x3203-0x320e (SDW data-port block; rt1318 default 0x3203=0x01)	sibling	low	rt1316-sdw.c:149; rt1318-sdw.c:167
+0x3206	SDW_3206	7:0	upstream 0x80 (default 0x00); rt1017 same	sibling	low	rt1316-sdw.c:24,94; rt1017-sdca-sdw.c:131
+0x3211	SDW_3211	7:0	upstream 0x0b	sibling(own-chip SDW)	low	rt1316-sdw.c:95
+0x3216	SDW_3216	7:0	upstream 0x06	sibling(own-chip SDW)	low	rt1316-sdw.c:96
+0x3217	SDW_3217	7:0	upstream 0xb5	sibling(own-chip SDW)	low	rt1316-sdw.c:118
+0x41080100	SDCA_UDMPU21_CLUSTER (RX Channel Select)	7:0	enum L,R/L,L/L,R/L,L+R/R,L/R,R/R,L+R/L+R,L/L+R,R/L+R,L+R; the only named RX select for this chip; SDW SDCA; Windows cannot address it (16-bit reg path); reachability over I2C bridge untested	sibling(own-chip SDW)+decompiled(negative)	medium(exists)/low(I2S effect)	rt1316-sdw.c:68,153,413; RTKVHD64 RtkAmp_AmpWrite ushort reg (co-RTKVHD64 c72/00000000004cb60c.c:284)
+0x41000189	SDCA_FU21_MUTE_L	0	DAC mute L (1 = mute)	sibling(own-chip SDW)	medium	rt1316-sdw.c:62
+0x4100018a	SDCA_FU21_MUTE_R	0	DAC mute R	sibling(own-chip SDW)	medium	rt1316-sdw.c:63
+0x41001208	SDCA_XU24_BYPASS	0	DSP bypass (upstream writes 0 = not bypassed)	sibling(own-chip SDW)	medium	rt1316-sdw.c:64,121
+0x41001888	SDCA_PDE23_REQ_PS	1:0	class-D power state request (0 = PS0, 3 = PS3); RT1318 DAT INIT writes 0x41001888=0	sibling(own-chip SDW)+vendor-data(rt1318)	medium	rt1316-sdw.c:65; ampi-raw-msupdate.tsv (0x1318 INIT)
+0x41001908	SDCA_PDE27_REQ_PS	1:0	power state request	sibling(own-chip SDW)	medium	rt1316-sdw.c:157
+0x41001988	SDCA_PDE22_REQ_PS	1:0	power state request	sibling(own-chip SDW)	medium	rt1316-sdw.c:66
+0x41001a08	SDCA_PDE24_REQ_PS	1:0	I/V sense supply power state request	sibling(own-chip SDW)	medium	rt1316-sdw.c:67
+NID5c:0x69	(ALC245 only) CODEC_TEMP	9:0	codec temperature, 0.25 C/LSB (APO) or (v>>2)&0xff C (driver threads); NOT present on ALC274 - do not add to rt1316.rs	decompiled	high	RTKVHD64 c67/00000000004c1a6c.c:760-773; RltkAPOU642 b001/000000018006b930.c:1081-1086
