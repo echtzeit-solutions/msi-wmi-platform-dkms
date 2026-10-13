@@ -24,6 +24,7 @@ rtaiodat = { path = "../rtaiodat" }
 rtkampi = { path = "../rtkampi" }
 rtam = { path = "../rtam" }
 hda-bridge = { path = "../hda-bridge" }
+etl = { path = "../etl" }
 
 [dev-dependencies]
 hda-bridge = { path = "../hda-bridge", features = ["testutil"] }

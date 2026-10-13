@@ -123,6 +123,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
+name = "etl"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "hda-bridge"
 version = "0.1.0"
 dependencies = [
@@ -221,6 +228,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "etl",
  "hda-bridge",
  "nix",
  "rtaiodat",

@@ -7,6 +7,7 @@ mod capture;
 mod dump;
 mod emit_c;
 mod emit_fw;
+mod etl_cmd;
 mod inventory;
 mod oracle;
 mod probe;
@@ -132,6 +133,8 @@ enum Command {
     /// Bypasses the kernel driver's `coef_mutex`: use only while no driver
     /// touches the bridge.
     Amp(AmpArgs),
+    /// Decode an ETW trace (.etl) of RTKVHD64.sys: verbs, COEFs, amp I2C, V/I and stream state.
+    Etl(etl_cmd::EtlArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -639,6 +642,7 @@ fn run(cli: &Cli) -> Result<String> {
         }),
         Command::Probe(args) => probe(dat, args, cli.force_bridge),
         Command::Amp(args) => amp_command(dat, args, cli.force_bridge),
+        Command::Etl(args) => etl_cmd::command(args),
     }
 }
 
