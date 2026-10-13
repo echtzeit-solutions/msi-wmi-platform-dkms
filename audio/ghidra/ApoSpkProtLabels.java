@@ -3,6 +3,8 @@
 // Addresses assume the default image base 0x180000000. Contains no Realtek data, only
 // addresses, names, offsets and our own descriptions. See audio/SPKPROT-R0.md.
 // Run: copy to ~/ghidra_scripts and run ApoSpkProtLabels on RltkAPOU642.dll. Idempotent.
+// Plate tags: [string-anchored] = a vendor string next to it supports the name, [code-only] =
+// decompilation alone.
 //@category RtkApo
 
 import ghidra.app.cmd.function.ApplyFunctionSignatureCmd;
@@ -45,6 +47,35 @@ public class ApoSpkProtLabels extends GhidraScript {
             }
         }
         return f;
+    }
+
+    /** Renames only; sets the plate only when the function has none (keeps hand-written plates). */
+    private Function fnKeep(long off, String name, String plate) throws Exception {
+        Function f = getFunctionAt(toAddr(off));
+        if (f == null) {
+            println("NO FUNCTION at " + toAddr(off) + " for " + name);
+            return null;
+        }
+        f.setName(name, SourceType.USER_DEFINED);
+        if (plate != null && f.getComment() == null) {
+            f.setComment(plate);
+        }
+        return f;
+    }
+
+    /** Appends a line to a function's plate unless it is already there. */
+    private void note(long off, String text) {
+        Function f = getFunctionAt(toAddr(off));
+        if (f == null) {
+            println("NO FUNCTION at " + toAddr(off) + " for note");
+            return;
+        }
+        String c = f.getComment();
+        if (c == null) {
+            f.setComment(text);
+        } else if (!c.contains(text)) {
+            f.setComment(c + "\n" + text);
+        }
     }
 
     private void glob(long off, String name, DataType t, String cmt) throws Exception {
@@ -270,6 +301,43 @@ public class ApoSpkProtLabels extends GhidraScript {
         glob(0x181373ee0L, "g_SepSpkParamDefault", spkParam, null);
         glob(0x181373fa0L, "g_SepStatusDefault", null, null);
 
+        // --- GainTemperature (temperature gain law, SPKPROT-R0.md §6.1-6.3)
+        final String S6 = "SPKPROT-R0.md §6";
+        fn(0x1805bc7c0L, "GainTemperature_New", null,
+           "Allocates the 0x38-byte temperature gain stage (tag '0TNG'), one per speaker at APGG+0x38.\n"
+           + "[code-only] " + S6 + ".1");
+        fn(0x1805bc840L, "GainTemperature_Init", null,
+           "fs in {48k, 24k, 12k} (VI rate); gain state g (+0x0c) = 1.0. [code-only] " + S6 + ".1");
+        fn(0x1805bc870L, "GainTemperature_Configure", null,
+           "From APGG_SetParams: T_limit/T_warn/T_release (+0x18/+0x1c/+0x20), attack/release ms (+0x24..+0x2c),\n"
+           + "gMin = 10^(-maxAttenDb/20) (record 0x58). [code-only] " + S6 + ".1-6.2");
+        fn(0x1805bc0e0L, "GainTemperature_Process", null,
+           "(margin, T, gainOut[], n) per 1 ms block: T>=limit+margin or NaN freeze; >=limit fast attack;\n"
+           + ">=warn slow attack; >release hold; else release; step 0.375 dB. [code-only] " + S6 + ".3");
+        fn(0x1805bc940L, "GainTemperature_Coef", null, "c = 1 / (fs * ms * 0.001). [code-only] " + S6 + ".1");
+        fn(0x1804a4de0L, "Vec_MinInPlace", null,
+           "b[i] = min(a[i], b[i]); reached through g_pfnVecMin, links speaker gains. [code-only] " + S6 + ".4");
+        fn(0x1804964d0L, "LinToDb", null, "20*log10(x) (status.tempGainDb). [code-only] " + S6 + ".4");
+        glob(0x18141d708L, "vtbl_GainTemperature", null, "SPKPROT-R0.md §6.1");
+        glob(0x18077a42cL, "kTempGainStep", F, "10^(0.375/20) = 1.0441, hard-coded step (SPKPROT-R0.md §6.2)");
+        glob(0x1809a2e18L, "g_pfnVecMin", P, "-> Vec_MinInPlace");
+        glob(0x1806bc2d0L, "PKEY_SpkProt_BlobA", null, "endpoint property, RTSPKPT blob A (+0x2160), RTKAPOAPI vtbl 0xcb0/0xcb8");
+        glob(0x1806bc2e8L, "PKEY_SpkProt_BlobB", null, "endpoint property, RTSPKPT blob B (+0x217c), vtbl 0xcc0..0xcd0");
+
+        // --- notes on functions labelled above (offsets from SPKPROT-R0.md §6)
+        note(0x1805ba230L, "Record 0x58 (int) = max attenuation dB (cvtdq2ps @0x1805ba417); GainTemperature_Configure at\n"
+             + "0x1805ba4c7. [code-only] " + S6 + ".2");
+        note(0x1805b9820L, "Calls GainTemperature_Process @0x1805b9922 (margin from APGG+0x140). [code-only] " + S6 + ".1");
+        note(0x1805b6d90L, "Gain link: SEP+0xb0[i] exc gain, SEP+0xd0[i] temp gain, min over speakers via g_pfnVecMin;\n"
+             + "record 0x48 band split (0 on MS-16V5). [code-only] " + S6 + ".4");
+
+        // --- host side, names from earlier sessions (plates kept when present)
+        fnKeep(0x1800708e0L, "SpkProt_LoadR0Config",
+           "Loads stored R0 (RSA0/1_R0_L/R for modelId > 0x3318, else R0_*_MSB/LSB), gate [0.6,1.4]*reNominal,\n"
+           + "SaveCurrentR0 (+0x6250), ClearR0 (+0x6254). [string-anchored] SPKPROT-R0.md §3");
+        fnKeep(0x18006b930L, "SpkProt_PublishR0AndState",
+           "R0 calibration window + KSSTATE poll + diagnostics, once per process call. [string-anchored] SPKPROT-R0.md §3");
+
         // --- plate on the already-labelled publisher
         Function pub = getFunctionAt(toAddr(0x18006b930L));
         if (pub != null) {
@@ -282,6 +350,15 @@ public class ApoSpkProtLabels extends GhidraScript {
                 pub.setComment((c == null ? "" : c) + add);
             }
         }
+        // ---------------- 2026-10-13 corroboration pass (regmap/RT1316-RE-CORROBORATION.md)
+        note(0x1805b8950L, "Tag order corroborates the measured RT1316 V/I stream: model 0x3369 reads the tag from\n"
+            + "sample bits 10:8; r = 0 -> tag 0 = I left, 1 = I right, 2 = V left, 3 = V right. Same code in the live\n"
+            + "APO RtkIntU642 @1803cb600 (RtkIntApoLabels.java). [code-only] RT1316-RE-CORROBORATION.md §1");
+        note(0x1805b6d90L, "V/I scaling uses SpkProtParam vSenseGainDb (+0x5c) / iSenseGainDb (+0x60); MSI_131E blob\n"
+            + "values 23.6 / 19.4 dB match the measured full scale. [code-only + data] RT1316-RE-CORROBORATION.md §1");
+        glob(0x1806b6e58L, "ws_RegPath_SpkProtection", null, "L\"SOFTWARE\\Realtek\\SpkProtection\" [data]");
+        glob(0x1806b6768L, "ws_KSSTATE", null, "SpkProtection\\KSSTATE, V/I stream state from RTKVHD64 [data]");
+        glob(0x1806b65a8L, "ws_RSA0_R0_L", null, "per-unit R0 (Q24 reciprocal) of amp 0 left [data]");
         println("ApoSpkProtLabels done");
     }
 }
