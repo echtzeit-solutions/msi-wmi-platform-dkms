@@ -680,6 +680,39 @@ fn main() -> std::process::ExitCode {
 mod tests {
     use super::*;
 
+    /// The named sequences in `rtk_regs::rt1316::seq` (and the kernel table built from them)
+    /// must equal the vendor tuning for 1462:131e. Skipped without the DAT.
+    #[test]
+    fn named_sequences_match_vendor_dat() {
+        use rtk_regs::rt1316::seq;
+        use rtkampi::BusOp;
+
+        let dat = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/RTAIODAT.DAT");
+        let Some((script, _)) = dat_script(&dat, 0x1462_131e).expect("DAT parses") else {
+            eprintln!("skipped: no {}", dat.display());
+            return;
+        };
+        let writes = |ev: Event| -> Vec<(u32, u8)> {
+            script
+                .lowered(ev)
+                .map(|op| match op {
+                    BusOp::Write { slave7, addr, data } => {
+                        assert_eq!(slave7, u16::from(rtk_regs::rt1316::SLAVE7));
+                        (addr, u8::try_from(data).expect("byte data"))
+                    }
+                    other => panic!("{ev}: unexpected {other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(writes(Event::INIT), seq::INIT);
+        assert_eq!(writes(Event::POWERON), seq::POWER_ON);
+        assert_eq!(writes(Event::POWEROFF), seq::POWER_OFF);
+        assert_eq!(writes(Event::PROTECTION_ON), seq::PROTECTION);
+        assert_eq!(writes(Event::PROTECTION_OFF), seq::PROTECTION);
+        assert_eq!(writes(Event::BASIC_MODE), seq::BASIC_MODE);
+        assert_eq!(writes(Event::ADVANCE_MODE), seq::ADVANCE_MODE);
+    }
+
     #[test]
     fn events_by_name_and_number() {
         assert_eq!(parse_event("init_post"), Ok(Event::INIT_POST));

@@ -1,4 +1,4 @@
-From 27b6e304bbe776fc671693a4be0dc488b2a9dd68 Mon Sep 17 00:00:00 2001
+From b868bbbcea32d0660bffcfee2d5fd6afe4ffc033 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 21:18:23 +0200
 Subject: [PATCH 5/7] ALSA: hda: add RT1316 side codec on the Realtek codec I2C
@@ -12,36 +12,34 @@ Add an auxiliary driver for the device created by
 realtek_i2c_bridge_add_amp(). It checks the chip ID, exposes the amplifier
 as a regmap over the codec bridge and binds as an hda_component so that it
 switches the amplifier on at PCM prepare and off at cleanup, like the
-vendor driver does. Mixer controls cover power gating, the DAC volume ramp
-and the I/V sense switches.
+vendor driver does. Mixer controls cover power gating, the DAC volume ramp,
+the I/V sense switches and the vendor's Basic/Advance gain presets.
 
-Optional per-model sequences (power on/off, Basic/Advance mode, INIT) come
-from a "RTAM" tuning file, realtek/rt1316-hda-<ssid>.bin, which users
-generate from their own vendor driver package; it is validated strictly
-(CRC, SSID, amplifier, register range, bounded delays). Without it the
-driver uses the plain power register values. At probe the driver runs
-the current mode sequence: firmware leaves register 0xc091 bit 4 clear,
-which holds the I/V sense output at zero, and both mode sequences set it.
-After a resume that lost the
-amplifier state the registers the driver set are written back, the
-power register last. With independent headphone playback the amplifier
-is only switched off when the last stream stops.
+At probe the driver sets up the I/V sense output: firmware leaves register
+0xc091 bit 4 clear, which holds it at zero, while the vendor driver's mode
+sequences set it. full_init=1 runs the vendor's complete register
+initialisation instead. All values are written as named registers and
+fields; names describe the effect measured on the MS-16V5 where there is
+one, and bits only seen as vendor defaults are grouped as *_VENDOR. After a
+resume that lost the amplifier state the registers the driver set are
+written back, the power register last. With independent headphone playback
+the amplifier is only switched off when the last stream stops.
 
 Tool-generated content: the driver and this changelog were written by an
 AI coding assistant (Claude Code); an AI review pass found and fixed
-lifetime and resume issues. The tuning file format and its generator
-(Rust, outside this series) were written the same way. Register values in
-the tuning file come from the user's vendor driver package and are not
-part of the kernel. Tested: W=1 build, checkpatch --strict, the
-tuning-file validator against a real file and 200k fuzzed inputs in
-userspace under ASan.
+lifetime and resume issues. The register values are those of the vendor's
+Windows driver package for this machine (its INIT, power and mode
+sequences, decoded by a generator outside this series); the field names
+come from reverse engineering and single-bit experiments on the MS-16V5.
+The named INIT table was checked to expand to the vendor's 39 writes byte
+for byte and in order. Tested: W=1 build, checkpatch --strict.
 
 Assisted-by: Claude:claude-opus-5-5
 ---
  sound/hda/codecs/side-codecs/Kconfig      |  14 +
  sound/hda/codecs/side-codecs/Makefile     |   2 +
- sound/hda/codecs/side-codecs/rt1316_hda.c | 948 ++++++++++++++++++++++
- 3 files changed, 964 insertions(+)
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 854 ++++++++++++++++++++++
+ 3 files changed, 870 insertions(+)
  create mode 100644 sound/hda/codecs/side-codecs/rt1316_hda.c
 
 diff --git a/sound/hda/codecs/side-codecs/Kconfig b/sound/hda/codecs/side-codecs/Kconfig
@@ -91,10 +89,10 @@ index 245e84f..36b060a 100644
  obj-$(CONFIG_SND_HDA_SCODEC_TAS2781_SPI) += snd-hda-scodec-tas2781-spi.o
 diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
 new file mode 100644
-index 0000000..8aa2cba
+index 0000000..fc90c32
 --- /dev/null
 +++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
-@@ -0,0 +1,948 @@
+@@ -0,0 +1,854 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +//
 +// RT1316 smart amplifier behind the I2C master of a Realtek HD-audio codec
@@ -102,16 +100,19 @@ index 0000000..8aa2cba
 +// The amplifier has no ACPI node and no host I2C adapter: the codec fixup
 +// creates an auxiliary device for it and register access goes through the
 +// codec (realtek_i2c_bridge). Firmware usually initialises the amplifier
-+// already; this driver switches it on and off around playback, exposes a few
-+// mixer controls and applies optional per-model sequences from a tuning file
-+// (realtek/rt1316-hda-<ssid>.bin, "RTAM" format, generated from the vendor's
-+// Windows driver package by the user).
++// already; this driver enables its V/I sense output, switches it on and off
++// around playback, exposes a few mixer controls and can run the vendor's full
++// register initialisation (full_init=1).
++//
++// Register and field names follow the map in the generator repository
++// (rtk-regs, RT1316-REGISTERS.md): names of bits whose effect was measured on
++// the MS-16V5 describe that effect; bits only seen as vendor defaults are
++// grouped as *_VENDOR and kept as the vendor writes them.
 +//
 +
 +#include <linux/auxiliary_bus.h>
-+#include <linux/crc32.h>
++#include <linux/bitfield.h>
 +#include <linux/delay.h>
-+#include <linux/firmware.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
 +#include <linux/pm.h>
@@ -124,83 +125,104 @@ index 0000000..8aa2cba
 +#include "../generic.h"
 +#include "../realtek/realtek_i2c_bridge.h"
 +
++#define RT1316_RESET		0x0000
++#define RT1316_CLK1		0xc001
++#define RT1316_CLK1_PLL_IN_BCLK1	FIELD_PREP_CONST(GENMASK(6, 4), 1)
++#define RT1316_CLK1_SYSCLK_MCLK		FIELD_PREP_CONST(GENMASK(2, 0), 4)
++#define RT1316_CLK2		0xc003
++#define RT1316_CLK3		0xc004
++#define RT1316_CLK3_AD_STO_DIV2		(FIELD_PREP_CONST(GENMASK(6, 4), 1) | \
++					 FIELD_PREP_CONST(GENMASK(2, 0), 1))
++#define RT1316_CLK4		0xc005
++#define RT1316_CLK5		0xc006
++/* sense ADC/decimation dividers; 0x22 on dual-amplifier machines */
++#define RT1316_CLK6		0xc007
++#define RT1316_CLK6_DIV_EN		BIT(4)
++#define RT1316_CLK6_VENDOR		BIT(0)
++#define RT1316_CLK7		0xc008
++#define RT1316_CLK7_DIV1		(FIELD_PREP_CONST(GENMASK(7, 4), 1) | \
++					 FIELD_PREP_CONST(GENMASK(3, 0), 1))
++#define RT1316_CLK8		0xc009
++/* block enables: clearing a PLAY bit stops playback, a SENSE bit the V/I data */
++#define RT1316_CLK_EN1		0xc00a
++#define RT1316_CLK_EN1_PLAY		(BIT(7) | BIT(4))
++#define RT1316_CLK_EN1_SENSE		(BIT(6) | BIT(3))
++#define RT1316_CLK_EN2		0xc00b
++#define RT1316_CLK_EN2_VENDOR		(BIT(7) | BIT(5) | BIT(4) | GENMASK(2, 0))
++#define RT1316_CLK_EN2_PROT		BIT(3)
++#define RT1316_CLK_EN6		0xc00f
++#define RT1316_CLK_EN6_V_SENSE		BIT(7)
++#define RT1316_CLK_EN6_PLAY		(BIT(5) | BIT(0))
++#define RT1316_CLK_EN6_SENSE		BIT(4)
++#define RT1316_CLK_EN6_VENDOR		(BIT(6) | GENMASK(2, 1))
 +#define RT1316_DAC_VOL_CTL	0xc010
 +#define RT1316_GAIN_L		0xc012
-+#define RT1316_IV_MIX		0xc605
++#define RT1316_GAIN_R		0xc013
++/* sense chains: 0 = both channels on, no boost, normal channel order */
++#define RT1316_I_SENSE_CFG	0xc020
++#define RT1316_I_SENSE_C022	0xc022
++#define RT1316_V_SENSE_CFG	0xc023
++#define RT1316_V_SENSE_C025	0xc025
++/* bit 7 clear or bit 5 set corrupts the sense data */
++#define RT1316_SENSE_C02X_VENDOR	(BIT(7) | BIT(6) | BIT(4) | 0x6)
++#define RT1316_CTRL_C050	0xc050
++#define RT1316_CTRL_C051	0xc051
++#define RT1316_CTRL_C052	0xc052
++#define RT1316_CTRL_C053	0xc053
++#define RT1316_CTRL_C054	0xc054
++/* sense transmit interface (I2S TX to the codec) */
++#define RT1316_DAI_CTRL1	0xc090
++#define RT1316_DAI_CTRL1_TX_FMT		BIT(7)
++#define RT1316_DAI_CTRL1_VENDOR		BIT(2)
++#define RT1316_DAI_CTRL1_TX_I_EN	BIT(1)
++#define RT1316_DAI_CTRL1_TX_V_EN	BIT(0)
++#define RT1316_IV_TX_CTRL	0xc091
++#define RT1316_IV_TX_SENSE_EN		BIT(4)
++#define RT1316_IV_TX_I_SLOT0		FIELD_PREP_CONST(GENMASK(3, 2), 0)
++#define RT1316_IV_TX_V_SLOT0		FIELD_PREP_CONST(GENMASK(1, 0), 1)
++#define RT1316_SIG_STATUS	0xc093
++#define RT1316_SIG_SIL_DET_EN		BIT(7)
 +#define RT1316_PWR		0xc09c
++#define RT1316_PWR_STATUS	0xc09d
++#define RT1316_PWR_STATUS_VENDOR	BIT(7)
++#define RT1316_MUTE_C0A2	0xc0a2
++#define RT1316_MUTE_C0A2_VENDOR		BIT(0)
 +#define RT1316_VENDOR_ID	0xc170
 +#define RT1316_DEVICE_ID	0xc172
++#define RT1316_SENSE_CFG_L	0xc602
++#define RT1316_SENSE_CFG_R	0xc603
++#define RT1316_SENSE_CFG_I_NORMAL	0x7
++#define RT1316_IV_MIX		0xc605
++#define RT1316_IV_MIX_VENDOR		GENMASK(7, 4)
++#define RT1316_PROT_C60B	0xc60b
++#define RT1316_PROT_C60B_SENSE_SRC	GENMASK(7, 6)
++#define RT1316_PROT_C60B_VENDOR		GENMASK(5, 0)
++#define RT1316_PROT_C60C	0xc60c
++#define RT1316_PROT_C60C_R_DRIVE	BIT(2)
++#define RT1316_PROT_C60C_L_DRIVE	BIT(1)
++#define RT1316_PROT_C60C_VENDOR		(BIT(5) | BIT(4) | BIT(0))
++#define RT1316_PROT_EN		0xc60e
++#define RT1316_PATH_C612	0xc612
++#define RT1316_PATH_C612_RX_EN		BIT(4)
++#define RT1316_PATH_C612_VENDOR		GENMASK(2, 1)
++#define RT1316_PROT_C614	0xc614
++#define RT1316_PROT_C615	0xc615
++#define RT1316_PROT_C616	0xc616
++#define RT1316_PROT_C617	0xc617
++#define RT1316_ANA_C730		0xc730
++/* bit 7 drops the I2S input, bit 6 changes the rate, bit 5 is standby */
++#define RT1316_D101		0xd101
 +#define RT1316_MAX_REG		0xd103
 +#define RT1316_NUM_REGS		(RT1316_MAX_REG + 1)
 +
 +/* bit 4 is a write strobe that reads back as 0: on reads 0x61, off 0x00 */
-+#define RT1316_PWR_ON		0x71
-+#define RT1316_PWR_OFF		0x70
++#define RT1316_PWR_ACTIVE	(GENMASK(6, 5) | BIT(4))
++#define RT1316_PWR_ON		(RT1316_PWR_ACTIVE | BIT(0))
++#define RT1316_PWR_OFF		RT1316_PWR_ACTIVE
 +
-+/* RTAM tuning file, see RTKAMPI-PROTOCOL.md in the generator */
-+#define RTAM_MAGIC		"RTAM"
-+#define RTAM_VERSION		1
-+#define RTAM_HEADER_LEN		32
-+#define RTAM_SECTION_LEN	12
-+#define RTAM_ITEM_LEN		12
-+#define RTAM_MAX_LEN		65536
-+#define RTAM_MAX_SECTIONS	64
-+#define RTAM_MAX_ITEMS		1024
-+#define RTAM_MAX_DELAY_MS	100
-+/* per section, as sequences run with the amplifier lock held */
-+#define RTAM_MAX_SECTION_DELAY_MS	500
-+#define RTAM_KIND_EVENT		1
-+#define RTAM_KIND_BIQUAD	2
-+#define RTAM_KIND_R0_LIMITS	3
-+#define RTAM_OP_WRITE		1
-+#define RTAM_OP_DELAY_MS	2
-+#define RTAM_OP_LIMIT		3
-+
-+enum rt1316_event {
-+	RT1316_EV_INIT = 0x0,
-+	RT1316_EV_POWERON = 0x3,
-+	RT1316_EV_POWEROFF = 0x4,
-+	RT1316_EV_PROTECTION_ON = 0x10,
-+	RT1316_EV_PROTECTION_OFF = 0x11,
-+	RT1316_EV_BASIC_MODE = 0x1000,
-+	RT1316_EV_ADVANCE_MODE = 0x1001,
-+};
-+
-+struct rtam_header {
-+	char magic[4];
-+	__le16 version;
-+	__le16 header_len;
-+	__le32 total_len;
-+	__le32 crc32;
-+	__le32 codec_ssid;
-+	__le16 amp_type;
-+	u8 addr_bytes;
-+	u8 data_bytes;
-+	u8 n_slaves;
-+	u8 slaves7[4];
-+	u8 reserved;
-+	__le16 n_sections;
-+} __packed;
-+
-+struct rtam_section {
-+	__le16 kind;
-+	__le16 reserved0;
-+	__le32 event;
-+	__le16 reserved1;
-+	__le16 n_items;
-+} __packed;
-+
-+struct rtam_item {
-+	u8 op;
-+	u8 flags;
-+	__le16 slave7;
-+	__le32 reg;
-+	__le32 val;
-+} __packed;
-+
-+static_assert(sizeof(struct rtam_header) == RTAM_HEADER_LEN);
-+static_assert(sizeof(struct rtam_section) == RTAM_SECTION_LEN);
-+static_assert(sizeof(struct rtam_item) == RTAM_ITEM_LEN);
++/* gain presets of the vendor tuning for 1462:131e, 0.375 dB per code */
++#define RT1316_GAIN_BASIC	0xef
++#define RT1316_GAIN_ADVANCE	0xf7
 +
 +struct rt1316_hda {
 +	struct device *dev;
@@ -210,7 +232,6 @@ index 0000000..8aa2cba
 +	int index;
 +	/* serialises amplifier state changes */
 +	struct mutex lock;
-+	const struct firmware *tuning;
 +	bool bound;
 +	bool gating;
 +	bool playing;
@@ -224,17 +245,13 @@ index 0000000..8aa2cba
 +	struct snd_kcontrol *ctls[5];
 +};
 +
-+static char *tuning;
-+module_param(tuning, charp, 0444);
-+MODULE_PARM_DESC(tuning, "Tuning file name (default realtek/rt1316-hda-<ssid>.bin)");
-+
 +static bool power_gating = true;
 +module_param(power_gating, bool, 0444);
 +MODULE_PARM_DESC(power_gating, "Switch the amplifier off while nothing plays (default on)");
 +
-+static bool init_replay;
-+module_param(init_replay, bool, 0444);
-+MODULE_PARM_DESC(init_replay, "Replay the tuning file's INIT sequence on probe and after a state loss");
++static bool full_init;
++module_param(full_init, bool, 0444);
++MODULE_PARM_DESC(full_init, "Run the vendor's full register initialisation on probe and after a state loss");
 +
 +static bool rt1316_hda_readable(struct device *dev, unsigned int reg)
 +{
@@ -259,137 +276,6 @@ index 0000000..8aa2cba
 +	.cache_type = REGCACHE_MAPLE,
 +};
 +
-+/*
-+ * Tuning file
-+ */
-+
-+static u32 rtam_crc(const u8 *data, size_t len)
-+{
-+	static const u8 zero[4];
-+	const size_t off = offsetof(struct rtam_header, crc32);
-+	u32 crc = ~0;
-+
-+	crc = crc32_le(crc, data, off);
-+	crc = crc32_le(crc, zero, sizeof(zero));
-+	crc = crc32_le(crc, data + off + 4, len - off - 4);
-+	return ~crc;
-+}
-+
-+static bool rtam_has_slave(const struct rtam_header *h, u16 slave7)
-+{
-+	int i;
-+
-+	for (i = 0; i < h->n_slaves; i++)
-+		if (h->slaves7[i] == slave7)
-+			return true;
-+	return false;
-+}
-+
-+static int rtam_check_item(struct rt1316_hda *amp, const struct rtam_header *h,
-+			   unsigned int kind, const struct rtam_item *it)
-+{
-+	u32 reg = le32_to_cpu(it->reg), val = le32_to_cpu(it->val);
-+	u16 slave7 = le16_to_cpu(it->slave7);
-+
-+	if (it->flags)
-+		return -EINVAL;
-+
-+	if (kind == RTAM_KIND_R0_LIMITS)
-+		return it->op == RTAM_OP_LIMIT && !slave7 ? 0 : -EINVAL;
-+
-+	switch (it->op) {
-+	case RTAM_OP_WRITE:
-+		/* the regmap only covers the amplifier this driver owns */
-+		if (slave7 != amp->addr7 || !rtam_has_slave(h, slave7) ||
-+		    reg > RT1316_MAX_REG || val > 0xff)
-+			return -EINVAL;
-+		return 0;
-+	case RTAM_OP_DELAY_MS:
-+		return !slave7 && !val && reg <= RTAM_MAX_DELAY_MS ? 0 : -EINVAL;
-+	default:
-+		return -EINVAL;
-+	}
-+}
-+
-+static int rtam_validate(struct rt1316_hda *amp, const u8 *data, size_t len)
-+{
-+	const struct rtam_header *h = (const void *)data;
-+	size_t pos = RTAM_HEADER_LEN;
-+	unsigned int s, i;
-+	int err;
-+
-+	if (len < RTAM_HEADER_LEN || len > RTAM_MAX_LEN ||
-+	    memcmp(h->magic, RTAM_MAGIC, 4) ||
-+	    le16_to_cpu(h->version) != RTAM_VERSION ||
-+	    le16_to_cpu(h->header_len) != RTAM_HEADER_LEN ||
-+	    le32_to_cpu(h->total_len) != len)
-+		return -EINVAL;
-+	if (le32_to_cpu(h->crc32) != rtam_crc(data, len))
-+		return -EBADMSG;
-+	if (le32_to_cpu(h->codec_ssid) != amp->codec->core.subsystem_id ||
-+	    le16_to_cpu(h->amp_type) != 0x1316 ||
-+	    h->addr_bytes != 4 || h->data_bytes != 1 ||
-+	    !h->n_slaves || h->n_slaves > ARRAY_SIZE(h->slaves7) || h->reserved ||
-+	    le16_to_cpu(h->n_sections) > RTAM_MAX_SECTIONS)
-+		return -ENODEV;
-+	for (i = h->n_slaves; i < ARRAY_SIZE(h->slaves7); i++)
-+		if (h->slaves7[i])
-+			return -EINVAL;
-+
-+	for (s = 0; s < le16_to_cpu(h->n_sections); s++) {
-+		const struct rtam_section *sec = (const void *)(data + pos);
-+		unsigned int kind, n, delay = 0;
-+
-+		if (len - pos < RTAM_SECTION_LEN)
-+			return -EINVAL;
-+		kind = le16_to_cpu(sec->kind);
-+		n = le16_to_cpu(sec->n_items);
-+		if (kind < RTAM_KIND_EVENT || kind > RTAM_KIND_R0_LIMITS ||
-+		    sec->reserved0 || sec->reserved1 || n > RTAM_MAX_ITEMS ||
-+		    (kind != RTAM_KIND_EVENT && sec->event))
-+			return -EINVAL;
-+		pos += RTAM_SECTION_LEN;
-+		if ((len - pos) / RTAM_ITEM_LEN < n)
-+			return -EINVAL;
-+		for (i = 0; i < n; i++, pos += RTAM_ITEM_LEN) {
-+			const struct rtam_item *it = (const void *)(data + pos);
-+
-+			err = rtam_check_item(amp, h, kind, it);
-+			if (err)
-+				return err;
-+			if (it->op == RTAM_OP_DELAY_MS)
-+				delay += le32_to_cpu(it->reg);
-+		}
-+		if (delay > RTAM_MAX_SECTION_DELAY_MS)
-+			return -EINVAL;
-+	}
-+	return pos == len ? 0 : -EINVAL;
-+}
-+
-+/* the validated EVENT section for @event, or NULL */
-+static const struct rtam_section *rt1316_find_event(struct rt1316_hda *amp,
-+						    enum rt1316_event event)
-+{
-+	const u8 *data;
-+	const struct rtam_header *h;
-+	size_t pos = RTAM_HEADER_LEN;
-+	unsigned int s;
-+
-+	if (!amp->tuning)
-+		return NULL;
-+	data = amp->tuning->data;
-+	h = (const void *)data;
-+	for (s = 0; s < le16_to_cpu(h->n_sections); s++) {
-+		const struct rtam_section *sec = (const void *)(data + pos);
-+
-+		if (le16_to_cpu(sec->kind) == RTAM_KIND_EVENT &&
-+		    le32_to_cpu(sec->event) == event)
-+			return sec;
-+		pos += RTAM_SECTION_LEN + le16_to_cpu(sec->n_items) * RTAM_ITEM_LEN;
-+	}
-+	return NULL;
-+}
-+
 +static int rt1316_write(struct rt1316_hda *amp, unsigned int reg,
 +			unsigned int val)
 +{
@@ -410,76 +296,109 @@ index 0000000..8aa2cba
 +	return err;
 +}
 +
-+static int rt1316_run_section(struct rt1316_hda *amp,
-+			      const struct rtam_section *sec)
++/*
++ * The vendor INIT for 1462:131e, in the vendor's order, after its RESET
++ * write. It ends with the amplifier switched on.
++ */
++static const struct reg_sequence rt1316_init_seq[] = {
++	{ RT1316_CLK1, RT1316_CLK1_PLL_IN_BCLK1 | RT1316_CLK1_SYSCLK_MCLK },
++	{ RT1316_CLK2, 0x00 },
++	{ RT1316_CLK3, RT1316_CLK3_AD_STO_DIV2 },
++	{ RT1316_CLK4, 0x00 },
++	{ RT1316_CLK5, 0x00 },
++	{ RT1316_CLK6, RT1316_CLK6_DIV_EN | RT1316_CLK6_VENDOR },
++	{ RT1316_CLK7, RT1316_CLK7_DIV1 },
++	{ RT1316_CLK8, 0x00 },
++	{ RT1316_ANA_C730, 0x06 },
++	{ RT1316_PATH_C612, RT1316_PATH_C612_RX_EN | RT1316_PATH_C612_VENDOR },
++	{ RT1316_CLK_EN6, RT1316_CLK_EN6_V_SENSE | RT1316_CLK_EN6_PLAY |
++			  RT1316_CLK_EN6_SENSE | RT1316_CLK_EN6_VENDOR },
++	{ RT1316_CLK_EN1, RT1316_CLK_EN1_PLAY | RT1316_CLK_EN1_SENSE },
++	{ RT1316_CLK_EN2, RT1316_CLK_EN2_VENDOR },
++	{ RT1316_PROT_C60B, RT1316_PROT_C60B_SENSE_SRC | RT1316_PROT_C60B_VENDOR },
++	{ RT1316_PROT_C60C, RT1316_PROT_C60C_R_DRIVE | RT1316_PROT_C60C_L_DRIVE |
++			    RT1316_PROT_C60C_VENDOR },
++	{ RT1316_IV_MIX, RT1316_IV_MIX_VENDOR },
++	{ RT1316_I_SENSE_CFG, 0x00 },
++	{ RT1316_I_SENSE_C022, RT1316_SENSE_C02X_VENDOR },
++	{ RT1316_V_SENSE_CFG, 0x00 },
++	{ RT1316_V_SENSE_C025, RT1316_SENSE_C02X_VENDOR },
++	{ RT1316_SENSE_CFG_L, RT1316_SENSE_CFG_I_NORMAL },
++	{ RT1316_SENSE_CFG_R, RT1316_SENSE_CFG_I_NORMAL },
++	{ RT1316_D101, 0x00 },
++	{ RT1316_SIG_STATUS, RT1316_SIG_SIL_DET_EN },
++	{ RT1316_DAI_CTRL1, RT1316_DAI_CTRL1_TX_FMT | RT1316_DAI_CTRL1_VENDOR |
++			    RT1316_DAI_CTRL1_TX_I_EN | RT1316_DAI_CTRL1_TX_V_EN },
++	{ RT1316_IV_TX_CTRL, RT1316_IV_TX_SENSE_EN | RT1316_IV_TX_I_SLOT0 |
++			     RT1316_IV_TX_V_SLOT0 },
++	/* c614-c617 and c050-c054: no visible effect of any single bit */
++	{ RT1316_PROT_C614, 0x20 },
++	{ RT1316_PROT_C615, 0x0a },
++	{ RT1316_PROT_C616, 0x02 },
++	{ RT1316_PROT_C617, 0x00 },
++	{ RT1316_CTRL_C050, 0x80 },
++	{ RT1316_CTRL_C051, 0x7f },
++	{ RT1316_CTRL_C052, 0x00 },
++	{ RT1316_CTRL_C053, 0x70 },
++	{ RT1316_CTRL_C054, 0x00 },
++	{ RT1316_MUTE_C0A2, RT1316_MUTE_C0A2_VENDOR },
++	{ RT1316_PWR_STATUS, RT1316_PWR_STATUS_VENDOR },
++	{ RT1316_PWR, RT1316_PWR_ON },
++};
++
++/*
++ * Sense transmit setup of both vendor mode sequences: firmware leaves
++ * IV_TX_CTRL bit 4 clear, which holds the V/I sense output at zero.
++ */
++static const struct reg_sequence rt1316_sense_tx_seq[] = {
++	{ RT1316_DAI_CTRL1, RT1316_DAI_CTRL1_TX_FMT | RT1316_DAI_CTRL1_VENDOR |
++			    RT1316_DAI_CTRL1_TX_I_EN | RT1316_DAI_CTRL1_TX_V_EN },
++	{ RT1316_IV_TX_CTRL, RT1316_IV_TX_SENSE_EN | RT1316_IV_TX_I_SLOT0 |
++			     RT1316_IV_TX_V_SLOT0 },
++};
++
++static int rt1316_write_seq(struct rt1316_hda *amp,
++			    const struct reg_sequence *seq, unsigned int n)
 +{
-+	const struct rtam_item *it = (const void *)(sec + 1);
 +	unsigned int i;
 +	int err;
 +
-+	for (i = 0; i < le16_to_cpu(sec->n_items); i++, it++) {
-+		if (it->op == RTAM_OP_DELAY_MS) {
-+			msleep(le32_to_cpu(it->reg));
-+			continue;
-+		}
-+		err = rt1316_write(amp, le32_to_cpu(it->reg),
-+				   le32_to_cpu(it->val));
++	for (i = 0; i < n; i++) {
++		err = rt1316_write(amp, seq[i].reg, seq[i].def);
 +		if (err)
 +			return err;
 +	}
 +	return 0;
 +}
 +
-+/* runs @event from the tuning file; -ENOENT if the file has none */
-+static int rt1316_run_event(struct rt1316_hda *amp, enum rt1316_event event)
++/* the mode is a gain preset; the vendor mode sequences differ only in it */
++static int rt1316_apply_mode(struct rt1316_hda *amp, bool advance)
 +{
-+	const struct rtam_section *sec = rt1316_find_event(amp, event);
++	u8 gain = advance ? RT1316_GAIN_ADVANCE : RT1316_GAIN_BASIC;
++	int err;
 +
-+	if (!sec)
-+		return -ENOENT;
-+	return rt1316_run_section(amp, sec);
++	err = rt1316_write(amp, RT1316_GAIN_L, gain);
++	return err ?: rt1316_write(amp, RT1316_GAIN_R, gain);
 +}
 +
 +/*
-+ * INIT leaves the gain registers at chip defaults (0xff, about 6 dB above
-+ * Basic): follow it with the current mode, as firmware does.
++ * The vendor INIT writes RESET first. Its effect is unknown and it does not
++ * read back, so it is written around the cache and not restored.
 + */
-+static int rt1316_replay_init(struct rt1316_hda *amp)
++static int rt1316_full_init(struct rt1316_hda *amp)
 +{
 +	int err;
 +
-+	err = rt1316_run_event(amp, RT1316_EV_INIT);
++	regcache_cache_bypass(amp->regmap, true);
++	err = regmap_write(amp->regmap, RT1316_RESET, 0x01);
++	regcache_cache_bypass(amp->regmap, false);
 +	if (err)
 +		return err;
-+	err = rt1316_run_event(amp, amp->advance ? RT1316_EV_ADVANCE_MODE :
-+						   RT1316_EV_BASIC_MODE);
-+	return err == -ENOENT ? 0 : err;
-+}
-+
-+static void rt1316_load_tuning(struct rt1316_hda *amp)
-+{
-+	char name[64];
-+	const char *fw = tuning;
-+	int err;
-+
-+	if (!fw) {
-+		snprintf(name, sizeof(name), "realtek/rt1316-hda-%08x.bin",
-+			 amp->codec->core.subsystem_id);
-+		fw = name;
-+	}
-+	err = request_firmware_direct(&amp->tuning, fw, amp->dev);
-+	if (err) {
-+		dev_info(amp->dev, "no tuning file %s, using defaults\n", fw);
-+		return;
-+	}
-+	err = rtam_validate(amp, amp->tuning->data, amp->tuning->size);
-+	if (err) {
-+		dev_err(amp->dev, "rejecting tuning file %s: %d\n", fw, err);
-+		release_firmware(amp->tuning);
-+		amp->tuning = NULL;
-+		return;
-+	}
-+	dev_info(amp->dev, "tuning file %s loaded\n", fw);
++	err = rt1316_write_seq(amp, rt1316_init_seq, ARRAY_SIZE(rt1316_init_seq));
++	if (err)
++		return err;
++	/* INIT leaves the gain registers at chip defaults (0xff) */
++	return rt1316_apply_mode(amp, amp->advance);
 +}
 +
 +/*
@@ -493,10 +412,7 @@ index 0000000..8aa2cba
 +	lockdep_assert_held(&amp->lock);
 +	if (amp->powered == on)
 +		return 0;
-+	err = rt1316_run_event(amp, on ? RT1316_EV_POWERON : RT1316_EV_POWEROFF);
-+	if (err == -ENOENT)
-+		err = rt1316_write(amp, RT1316_PWR,
-+				   on ? RT1316_PWR_ON : RT1316_PWR_OFF);
++	err = rt1316_write(amp, RT1316_PWR, on ? RT1316_PWR_ON : RT1316_PWR_OFF);
 +	if (err) {
 +		dev_err(amp->dev, "power %s failed: %d\n", on ? "on" : "off", err);
 +		return err;
@@ -576,8 +492,7 @@ index 0000000..8aa2cba
 +	guard(mutex)(&amp->lock);
 +	if (item == amp->advance)
 +		return 0;
-+	err = rt1316_run_event(amp, item ? RT1316_EV_ADVANCE_MODE :
-+					   RT1316_EV_BASIC_MODE);
++	err = rt1316_apply_mode(amp, item);
 +	if (err)
 +		return err;
 +	amp->advance = item;
@@ -735,11 +650,7 @@ index 0000000..8aa2cba
 +		if (err)
 +			return err;
 +	}
-+	/* mode switching needs both sequences from the tuning file */
-+	if (rt1316_find_event(amp, RT1316_EV_BASIC_MODE) &&
-+	    rt1316_find_event(amp, RT1316_EV_ADVANCE_MODE))
-+		return rt1316_add_control(amp, i, &rt1316_mode_ctl);
-+	return 0;
++	return rt1316_add_control(amp, i, &rt1316_mode_ctl);
 +}
 +
 +/*
@@ -774,8 +685,7 @@ index 0000000..8aa2cba
 +		amp->bound = true;
 +		regcache_cache_only(amp->regmap, false);
 +	}
-+	dev_info(dev, "RT1316 bound, I2C 0x%02x, tuning %s\n", amp->addr7,
-+		 amp->tuning ? "loaded" : "none");
++	dev_info(dev, "RT1316 bound, I2C 0x%02x\n", amp->addr7);
 +	return 0;
 +}
 +
@@ -876,33 +786,28 @@ index 0000000..8aa2cba
 +	if (err)
 +		return dev_err_probe(dev, err, "register read failed\n");
 +
-+	rt1316_load_tuning(amp);
-+
 +	scoped_guard(mutex, &amp->lock) {
-+		if (init_replay && rt1316_replay_init(amp) == 0) {
-+			dev_info(dev, "INIT sequence replayed\n");
++		if (full_init && rt1316_full_init(amp) == 0) {
++			dev_info(dev, "amplifier initialised\n");
++			amp->powered = true;
 +		} else {
++			rt1316_write_seq(amp, rt1316_sense_tx_seq,
++					 ARRAY_SIZE(rt1316_sense_tx_seq));
++			rt1316_apply_mode(amp, amp->advance);
 +			/*
-+			 * Firmware leaves 0xc091 bit 4 clear, which holds the
-+			 * V/I sense output at zero; both mode sequences set it.
++			 * Firmware leaves the amplifier on, but an earlier
++			 * driver may not have: start from what the chip
++			 * reports.
 +			 */
-+			rt1316_run_event(amp, amp->advance ?
-+					      RT1316_EV_ADVANCE_MODE :
-+					      RT1316_EV_BASIC_MODE);
++			amp->powered = regmap_read(amp->regmap, RT1316_PWR, &val) ||
++				       val;
 +		}
-+		/*
-+		 * Firmware leaves the amplifier on, but an earlier driver may
-+		 * not have: start from what the chip reports.
-+		 */
-+		amp->powered = regmap_read(amp->regmap, RT1316_PWR, &val) || val;
 +		rt1316_set_power(amp, !amp->gating);
 +	}
 +
 +	err = component_add(dev, &rt1316_hda_comp_ops);
-+	if (err) {
-+		release_firmware(amp->tuning);
++	if (err)
 +		return dev_err_probe(dev, err, "component_add failed\n");
-+	}
 +	return 0;
 +}
 +
@@ -912,7 +817,6 @@ index 0000000..8aa2cba
 +
 +	/* no hardware access here: the codec may already be gone */
 +	component_del(amp->dev, &rt1316_hda_comp_ops);
-+	release_firmware(amp->tuning);
 +}
 +
 +static int rt1316_hda_suspend(struct device *dev)
@@ -1010,8 +914,8 @@ index 0000000..8aa2cba
 +
 +	if (rt1316_state_lost(amp)) {
 +		dev_info(dev, "restoring amplifier state after suspend\n");
-+		if (init_replay)
-+			rt1316_replay_init(amp);
++		if (full_init)
++			rt1316_full_init(amp);
 +		return rt1316_restore(amp);
 +	}
 +	/* writes what was cached while the amplifier was suspended */

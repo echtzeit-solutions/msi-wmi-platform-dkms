@@ -12,6 +12,8 @@
 use crate::s::{B, I, M, N, T, U, V, X};
 use crate::{Access, RegDef, ValueDef, field, field_v, val};
 
+pub mod seq;
+
 /// 7-bit I2C slave address on MS-16V5 (Windows scans 0x10..=0x13; dual-amp SKUs add 0x12).
 pub const SLAVE7: u8 = 0x10;
 

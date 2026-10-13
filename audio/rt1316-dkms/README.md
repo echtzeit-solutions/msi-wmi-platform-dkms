@@ -40,30 +40,27 @@ sudo ./install-dkms.sh remove
   same; Linux otherwise keeps it on all the time). Mixer control
   `RT1316 Power Gating Switch`, module parameter `power_gating`.
 - Mixer controls `RT1316 DAC Volume Ramp`, `RT1316 Isense Switch`,
-  `RT1316 Vsense Switch`, and `RT1316 Amp Mode` (Basic/Advance) when the tuning
-  file has both sequences. Advance is meant for use with speaker protection
+  `RT1316 Vsense Switch`, and `RT1316 Amp Mode` (Basic/Advance gain presets
+  0xef/0xf7, the vendor values for this machine). Advance is meant for use with speaker protection
   (Windows enables it only with calibrated speaker resistance); leave it on Basic.
 - Speaker safety interlock (the speakersafetyd contract): `Left/Right Speaker
   Volume` (0.375 dB/step, 0 dB = Advance level) are capped at the Basic level
   until the client that locked them writes `0xdec1be15` to `Speaker Volume
   Unlock` at least every 250 ms of playback. `Speaker Sample Rate` reports the
   speaker rate while playing. Module parameter `interlock=0` removes the cap.
-- Runs the current mode sequence at probe. Firmware leaves `0xc091` bit 4 clear, which
-  holds the I/V sense output (codec ADC 0x07 loopback) at zero; see `../VI-SENSE.md` §10.
+- Sets up the I/V sense output at probe (`DAI_CTRL1`, `IV_TX_CTRL`). Firmware leaves
+  `0xc091` bit 4 clear, which holds the I/V sense output (codec ADC 0x07 loopback) at
+  zero; see `../VI-SENSE.md` §10.
+- `full_init=1` runs the vendor's complete INIT (39 writes) on probe and after a state
+  loss.
 - Writes the register cache back if the amplifier lost its state over suspend.
 - Register access for debugging: `/sys/kernel/debug/regmap/*rt1316*`.
 
-## Tuning file
+## Register values
 
-Optional per-model sequences come from `realtek/rt1316-hda-<ssid>.bin` in the
-firmware search path. It is generated from your own Windows driver package and
-must not be redistributed:
-
-```sh
-cd ../ && cargo run -q --offline -p rtk-tool -- --dat data/RTAIODAT.DAT emit-fw 1462:131e
-sudo install -D -m644 rt1316-hda-1462131e.bin /lib/firmware/realtek/rt1316-hda-1462131e.bin
-```
-
-Without it the driver uses plain power on/off values (`0xc09c` = 0x71/0x70).
-Module parameters: `tuning=<name>` overrides the file name, `init_replay=1`
-replays the INIT sequence on probe and after a state loss.
+The driver needs no tuning file. Its INIT, power, mode and sense tables are named
+register writes (`rt1316_init_seq`, `rt1316_sense_tx_seq`), with the names and the
+provenance from `../crates/rtk-regs` (`rt1316::seq` is the same table in Rust, and
+`cargo test -p rtk-tool named_sequences` checks it against the vendor DAT). Earlier
+versions loaded `realtek/rt1316-hda-<ssid>.bin`; an installed copy is now ignored and
+can be removed.
