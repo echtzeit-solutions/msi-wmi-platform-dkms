@@ -218,13 +218,21 @@ impl<T: Transport> Bridge<T> {
         })
     }
 
+    /// Polls the control COEF until no transaction is pending: start and busy both clear.
+    ///
+    /// Stricter than the Windows driver, which polls busy only. The codec clears start when a
+    /// transaction completes (done status `0xb003`), so waiting for it as well costs nothing and
+    /// covers the window before busy rises, in which a read would fetch stale data. That window
+    /// has not been observed; this is defensive.
+    ///
     /// # Errors
-    /// [`Error::Busy`] if the control COEF keeps its busy bit set.
+    /// [`Error::Busy`] if the control COEF keeps its start or busy bit set.
     pub fn wait_idle(&mut self) -> Result<(), Error> {
+        let pending = CTRL_BUSY | self.layout().ctrl.start;
         let mut ctrl = 0;
         for _ in 0..POLL_LIMIT {
             ctrl = self.read_coef(self.layout().coef.ctrl)?;
-            if ctrl & CTRL_BUSY == 0 {
+            if ctrl & pending == 0 {
                 return Ok(());
             }
         }
@@ -331,6 +339,15 @@ mod tests {
         let g = b.guarded(|b| b.amp_read(&AMP, 0xc170)).unwrap();
         assert_eq!((g.value, g.restore_diff), (0x10ec, vec![]));
         assert_eq!(b.read_coef(ALC225.coef.slave).unwrap(), 0x55);
+    }
+
+    #[test]
+    fn wait_idle_waits_for_start_to_clear() {
+        // Start still set, busy not yet raised: a transaction is pending (Windows trace 0xb034).
+        let mut b = bridge(SimCodec::alc274_rt1316().with_coef(ALC225.coef.ctrl, 0xb034));
+        assert!(matches!(b.wait_idle(), Err(Error::Busy { ctrl: 0xb034 })));
+        let mut b = bridge(SimCodec::alc274_rt1316().with_coef(ALC225.coef.ctrl, 0xb014));
+        assert!(b.wait_idle().is_ok());
     }
 
     #[test]
