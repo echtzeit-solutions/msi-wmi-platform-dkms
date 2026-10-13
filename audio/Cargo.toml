@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rtaiodat", "crates/rtkampi", "crates/hda-bridge", "crates/rtk-tool", "crates/rtam", "crates/spkprot", "crates/etl"]
+members = ["crates/rtaiodat", "crates/rtkampi", "crates/hda-bridge", "crates/rtk-tool", "crates/rtam", "crates/spkprot", "crates/etl", "crates/rtk-regs"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,1177 @@
+//! RT1316 smart amplifier, reached over the ALC274's I2C master (7-bit slave 0x10).
+//!
+//! Byte-wide registers with 4-byte addresses; the bridge carries 1-byte data except for the
+//! big-endian ID words (`0xc170`, `0xc172`, read with 2-byte data). Upstream Linux knows the
+//! chip only as a `SoundWire` part (`rt1316-sdw.c`, magic "blind writes", no field names), so
+//! names here come from sibling drivers, vendor strings, vendor tuning data or our own
+//! measurements, as tagged.
+//!
+//! Event sequences (`INIT`, `POWERON`, `BASIC_MODE`/`ADVANCE_MODE`, ...) live in the vendor tuning data and
+//! are decoded by the `rtkampi` crate; this module describes the registers they touch.
+
+use crate::s::{B, I, M, N, T, U, V, X};
+use crate::{Access, RegDef, ValueDef, field, field_v, val};
+
+/// 7-bit I2C slave address on MS-16V5 (Windows scans 0x10..=0x13; dual-amp SKUs add 0x12).
+pub const SLAVE7: u8 = 0x10;
+
+/// Register addresses with confirmed or named meaning.
+pub mod addr {
+    /// Written 0x01 first in every vendor INIT; reads 0. Reset or bus-mode register.
+    pub const RESET: u32 = 0x0000;
+    /// Soft reset (write 0x02); upstream `rt1316_io_init`.
+    pub const SW_RESET: u32 = 0xc000;
+    /// Clock source select (RT1318 `CLK1` layout).
+    pub const CLK1: u32 = 0xc001;
+    /// Clock-enable bits; bit 3 is set by `PROTECTION_ON`.
+    pub const CLK_EN2: u32 = 0xc00b;
+    /// DAC volume change mode (immediate / zero cross / soft ramp).
+    pub const DAC_VOL_CTL: u32 = 0xc010;
+    /// Left DAC gain code, 0.375 dB per step.
+    pub const DAC_GAIN_L: u32 = 0xc012;
+    /// Right DAC gain code.
+    pub const DAC_GAIN_R: u32 = 0xc013;
+    /// Interface/slot config, part 1 (I2S RX side).
+    pub const DAI_CTRL1: u32 = 0xc090;
+    /// Interface config part 2; bit 4 enables the V/I sense output.
+    pub const IV_TX_CTRL: u32 = 0xc091;
+    /// Power control on write, power/signal status on read.
+    pub const PWR_CTRL: u32 = 0xc09c;
+    /// Power-good flags (bits 2:0).
+    pub const PWR_STATUS: u32 = 0xc09d;
+    /// Vendor ID word, big-endian (`0x10ec`).
+    pub const VENDOR_ID: u32 = 0xc170;
+    /// Device ID word, big-endian (`0x1316`).
+    pub const DEVICE_ID: u32 = 0xc172;
+    /// Chip revision.
+    pub const VERSION_ID: u32 = 0xc174;
+    /// I/V sense mixer: four inverted path switches.
+    pub const IV_MIX: u32 = 0xc605;
+    /// Protection control (vendor `PROTECTION_ON`/`OFF` and upstream write 0x05).
+    pub const PROT_EN: u32 = 0xc60e;
+    /// I-tag slots of the sense stream (SDW-region register, live default 0x01).
+    pub const IV_TAG_I: u32 = 0x3004;
+    /// V-tag slots of the sense stream (live default 0x23).
+    pub const IV_TAG_V: u32 = 0x3005;
+}
+
+/// Power control write values (`PWR_CTRL`). Never read-modify-write this register: reads return
+/// status, not the written bits.
+pub mod pwr {
+    /// Amplifier on (vendor POWERON, INIT).
+    pub const ON: u8 = 0x71;
+    /// Amplifier off (vendor POWEROFF).
+    pub const OFF: u8 = 0x70;
+    /// Read: amplifier powered (bit 0; reads 0x61/0x71 on, 0x00 off).
+    pub const ST_ON: u8 = 0x01;
+    /// Read: bits 6:5 set while powered.
+    pub const ST_ACTIVE: u8 = 0x60;
+    /// Read: bit 4 set while a non-zero signal plays (0x71 tone vs 0x61 digital silence).
+    pub const ST_SIGNAL: u8 = 0x10;
+}
+
+/// `IV_TX_CTRL` bits.
+pub mod iv_tx {
+    /// Sense output enable: 0 keeps the I/V samples at zero (firmware leaves 0x01).
+    pub const SENSE_EN: u8 = 0x10;
+}
+
+/// `IV_MIX` switches; each bit set means the path is **off** (inverted switch).
+pub mod iv_mix {
+    pub const I_RIGHT_OFF: u8 = 1 << 0;
+    pub const V_RIGHT_OFF: u8 = 1 << 1;
+    pub const I_LEFT_OFF: u8 = 1 << 2;
+    pub const V_LEFT_OFF: u8 = 1 << 3;
+    /// All four sense paths on, as vendor INIT writes it.
+    pub const ALL_ON_INIT: u8 = 0xf0;
+}
+
+/// DAC volume change mode, `DAC_VOL_CTL[7:6]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DacVolMode {
+    Immediate = 0,
+    ZeroCross = 1,
+    ZeroCrossSoftRamp = 2,
+}
+
+/// DAC gain step in dB per code (`DAC_GAIN_L/R`), measured.
+pub const DAC_GAIN_STEP_DB: f32 = 0.375;
+
+/// Gain difference in dB between two `DAC_GAIN` codes (relative scale is measured; the
+/// absolute 0 dB point is not).
+#[must_use]
+pub fn gain_delta_db(from: u8, to: u8) -> f32 {
+    (f32::from(to) - f32::from(from)) * DAC_GAIN_STEP_DB
+}
+
+const CLK_DIV: &[ValueDef] = &[val(0, "/1", B), val(1, "/2", B), val(2, "/4", B), val(3, "/8", B)];
+
+const ON_OFF_INV: &[ValueDef] = &[val(0, "on", U.with(M)), val(1, "off", U)];
+
+/// The register table.
+pub static REGS: &[RegDef] = &[
+    RegDef {
+        addr: addr::RESET,
+        name: "RESET",
+        access: Access::WriteOnly,
+        width: 8,
+        doc: "First write of every vendor INIT (0x01, all 271 SKU INITs). Reads 0. Reset or I2C-mode select; not in upstream tables.",
+        seen: &[("vendor INIT", 0x01), ("cold read", 0x00)],
+        fields: &[field("bit0", 0, 0, V, "written 1")],
+        src: V.with(T),
+        evidence: "RT1316-REGISTERS §1",
+    },
+    RegDef {
+        addr: addr::IV_TAG_I,
+        name: "IV_TAG_I",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Tag numbers stamped into the sense samples' low bits. Live 0x01 matches the measured stream (I left = 0, I right = 1). Upstream names it \"Left V/I Tag\" (SDW blind write 0xa0), which does not fit the I2S data. Never written on this machine, so whether it drives the I2S tags is untested. The SoundWire-region registers (0x2f00-0x2f60, 0x3000-0x3220, 0xd000-0xd004) read over I2C and do not change between idle and playback (2026-10-13), so they hold configuration, not status.",
+        seen: &[("live", 0x01), ("upstream sdw", 0xa0)],
+        fields: &[
+            field("TAG_EN", 7, 7, U.with(I), "set by the SoundWire path; probably tag insertion enable there"),
+            field("I_LEFT_TAG", 6, 4, U.with(M), "3-bit tag; measured tag 0 = I left"),
+            field("I_RIGHT_TAG", 2, 0, U.with(M), "3-bit tag; measured tag 1 = I right"),
+        ],
+        src: U.with(M).with(I),
+        evidence: "RT1316-REGISTERS §2, VI-SENSE §10.1",
+    },
+    RegDef {
+        addr: addr::IV_TAG_V,
+        name: "IV_TAG_V",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "As IV_TAG_I for the voltage samples. Live 0x23: V left = 2, V right = 3, as measured.",
+        seen: &[("live", 0x23), ("upstream sdw", 0xb1)],
+        fields: &[
+            field("TAG_EN", 7, 7, U.with(I), "see IV_TAG_I"),
+            field("V_LEFT_TAG", 6, 4, U.with(M), "measured tag 2 = V left"),
+            field("V_RIGHT_TAG", 2, 0, U.with(M), "measured tag 3 = V right"),
+        ],
+        src: U.with(M).with(I),
+        evidence: "RT1316-REGISTERS §2, VI-SENSE §10.1",
+    },
+    RegDef {
+        addr: addr::SW_RESET,
+        name: "SW_RESET",
+        access: Access::WriteOnly,
+        width: 8,
+        doc: "Soft reset: write 0x02 (upstream rt1316_io_init, rt1017 the same). Not used by the vendor driver.",
+        seen: &[("live", 0x00)],
+        fields: &[field("SOFT_RESET", 1, 1, U, "write 1 to reset")],
+        src: U.with(B),
+        evidence: "RT1316-REGISTERS §3",
+    },
+    RegDef {
+        addr: addr::CLK1,
+        name: "CLK1",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Clock sources. Field layout and encodings from RT1318 CLK1, unverified for RT1316: under them the I2S value 0x14 reads as PLL input BCLK1, SYSCLK MCLK (this board has no amp MCLK, so the encoding probably differs). Upstream SoundWire writes 0x45.",
+        seen: &[("vendor INIT (all SKUs)", 0x14), ("upstream sdw", 0x45)],
+        fields: &[
+            field_v("PLL_IN", 6, 4, B, "PLL input", &[
+                val(0, "BCLK0", B), val(1, "BCLK1", B), val(2, "RC", B), val(3, "MCLK", B),
+                val(4, "SDW1", B), val(5, "SDW2", B), val(6, "SDW3", B), val(7, "SDW4", B),
+            ]),
+            field_v("SYSCLK", 2, 0, B, "system clock", &[
+                val(0, "BCLK", B), val(1, "SDW", B), val(2, "PLL2F", B), val(3, "PLL2B", B),
+                val(4, "MCLK", B), val(5, "RC1", B), val(6, "RC2", B), val(7, "RC3", B),
+            ]),
+        ],
+        src: B.with(V),
+        evidence: "RT1316-REGISTERS §3 (rt1318.h)",
+    },
+    RegDef {
+        addr: 0xc003,
+        name: "CLK2",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Dividers (RT1318 CLK2 layout).",
+        seen: &[("vendor INIT", 0x00)],
+        fields: &[
+            field_v("DIV_AP", 5, 4, B, "audio processing clock divider", CLK_DIV),
+            field_v("DIV_DAMOD", 1, 0, B, "DA modulator clock divider", CLK_DIV),
+        ],
+        src: B.with(V),
+        evidence: "RT1316-REGISTERS §3",
+    },
+    RegDef {
+        addr: 0xc004,
+        name: "CLK3",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "AD stereo filter dividers (RT1318 CLK3 layout).",
+        seen: &[("vendor INIT", 0x11)],
+        fields: &[
+            field("AD_STO1_DIV", 6, 4, B, "log2 of the divider"),
+            field("AD_STO2_DIV", 2, 0, B, "log2 of the divider"),
+        ],
+        src: B.with(V),
+        evidence: "RT1316-REGISTERS §3",
+    },
+    RegDef {
+        addr: 0xc005,
+        name: "CLK4",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x00. RT1318 CLK4: AD analog stereo dividers. Not flipped.",
+        seen: &[("vendor INIT", 0x00)],
+        fields: &[],
+        src: V.with(B),
+        evidence: "RT1316-REGISTERS §3",
+    },
+    RegDef {
+        addr: 0xc006,
+        name: "CLK5",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x00. RT1318 CLK5: FIFO in/out dividers. Not flipped.",
+        seen: &[("vendor INIT", 0x00)],
+        fields: &[],
+        src: V.with(B),
+        evidence: "RT1316-REGISTERS §3",
+    },
+    RegDef {
+        addr: 0xc007,
+        name: "CLK6",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Sense ADC / decimation clock dividers (RT1318 CLK6). 0x11 on single-amp SKUs, 0x22 on dual-amp SKUs. Measured: changing the fields scales the apparent frequency of the sensed stimulus (a 1 kHz tone shows at 4/8/1.5/6 kHz for MODE_HI 1/2/3/4; at 500 Hz with bit 4 clear), i.e. the sense sampling clock changes, not a gain. Values other than the vendor ones corrupt the sense data.",
+        seen: &[("vendor INIT 1 amp", 0x11), ("vendor INIT 2 amps", 0x22)],
+        fields: &[
+            field_v("DIV_HI", 7, 5, M.with(B), "divider; 0 = vendor setting", &[
+                val(0, "normal", M), val(1, "V at 4x frequency, I corrupt", M), val(2, "V at 8x, I corrupt", M),
+                val(3, "V at 1.5x, I corrupt", M), val(4, "V at 6x, I corrupt", M), val(5, "V/I corrupt", M),
+                val(6, "V lost", M), val(7, "all sense output zero", M),
+            ]),
+            field("DIV_EN", 4, 4, M, "clear: I at 0.5x frequency, V lost"),
+            field_v("DIV_LO", 3, 1, M.with(B), "divider; 0 and 6 give clean V", &[
+                val(0, "normal", M), val(1, "V corrupt (low-frequency garbage)", M), val(2, "V corrupt", M),
+                val(3, "V corrupt", M), val(4, "V corrupt", M), val(5, "V corrupt", M), val(6, "normal", M), val(7, "V lost", M),
+            ]),
+            field("B0", 0, 0, M, "no visible effect when cleared"),
+        ],
+        src: M.with(B).with(V).with(U),
+        evidence: "RT1316-REGISTERS §3, regmap/bitexp-2026-10-13 (results.jsonl, results-round2.jsonl; spectral peaks)",
+    },
+    RegDef {
+        addr: 0xc008,
+        name: "CLK7",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Sense filter clock ratios (RT1318 CLK7), one nibble per quantity: 0x11 single amp, 0x22 dual amp. Codes 1, 2, 3 give clean data; every other code turns that quantity into broadband garbage (peaks near 10 kHz), with no clean level change, so these are clock/divider ratios, not a range select.",
+        seen: &[("vendor INIT 1 amp", 0x11), ("vendor INIT 2 amps", 0x22)],
+        fields: &[
+            field_v("I_DIV", 7, 4, M.with(B), "I sense filter clock ratio", &[
+                val(1, "normal", M.with(V)), val(2, "normal", M.with(V)), val(3, "normal", M),
+            ]),
+            field_v("V_DIV", 3, 0, M.with(B), "V sense filter clock ratio", &[
+                val(1, "normal", M.with(V)), val(2, "normal", M.with(V)), val(3, "normal", M),
+            ]),
+        ],
+        src: M.with(B).with(V).with(U),
+        evidence: "RT1316-REGISTERS §3, regmap/bitexp-2026-10-13 (spectral peaks of results-round2 captures)",
+    },
+    RegDef {
+        addr: 0xc009,
+        name: "CLK8",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x00; upstream writes it in its \"for IV sense\" group. Not flipped.",
+        seen: &[("vendor INIT", 0x00)],
+        fields: &[],
+        src: V.with(U),
+        evidence: "RT1316-REGISTERS §3",
+    },
+    RegDef {
+        addr: 0xc00a,
+        name: "CLK_EN1",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Block clock / path enables (vendor INIT 0xd8). Measured by clearing single bits during playback: bits 7 and 4 stop the playback path (amp reports silence), bits 6 and 3 stop only the sense output; bit 5 has no effect; bits 2:0 are read-only.",
+        seen: &[("vendor INIT", 0xd8), ("live", 0xd8)],
+        fields: &[
+            field("PLAY_EN7", 7, 7, M, "clear: no audio reaches the amp, sense zero"),
+            field("SENSE_EN6", 6, 6, M, "clear: sense output zero, playback continues"),
+            field("B5", 5, 5, M, "no visible effect"),
+            field("PLAY_EN4", 4, 4, M, "clear: no audio reaches the amp, sense zero"),
+            field("SENSE_EN3", 3, 3, M, "clear: sense output zero, playback continues"),
+            field("RO", 2, 0, M, "read-only, reads 0"),
+        ],
+        src: M.with(V),
+        evidence: "RT1316-REGISTERS §3, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+    },
+    RegDef {
+        addr: addr::CLK_EN2,
+        name: "CLK_EN2",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Clock enables. Firmware leaves 0xa7, vendor INIT writes 0xb7, PROTECTION_ON/OFF write 0xbf (identical bytes in both events). Bit 4 is not needed for V/I (data with 0xa7, c091 A/B run). Setting bit 3 and/or 4 during a -30 dBFS tone changed nothing observable; with bit 3 set (0xbf, vendor PROTECTION_ON) a 1 kHz tone stepped up to -3 dBFS stayed within 0.1 dB of the bit-clear run. The protection it enables evidently acts on temperature/excursion conditions, not on level alone.",
+        seen: &[("firmware", 0xa7), ("vendor INIT", 0xb7), ("vendor PRON/PROF", 0xbf), ("upstream sdw", 0x30)],
+        fields: &[
+            field("EN7", 7, 7, V, "set in every observed value"),
+            field("EN5", 5, 5, V, "set in every observed value"),
+            field("EN4", 4, 4, V.with(M), "set by INIT; reads back; V/I works without it"),
+            field("EN_PROT", 3, 3, V.with(M).with(I), "set by PROTECTION_ON; reads back; probably clocks the on-chip protection block"),
+            field("EN2_0", 2, 0, V, "all set in every observed value"),
+        ],
+        src: V.with(M).with(T),
+        evidence: "RT1316-REGISTERS §3, VI-SENSE §10",
+    },
+    RegDef {
+        addr: 0xc00f,
+        name: "CLK_EN6",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "More block enables (vendor INIT 0xf7; upstream SoundWire writes 0x01). Measured: bits 5 and 0 clear stop the playback path; bit 4 clear stops the sense output; bit 7 clear removes V and replaces I with a ~7.9 kHz internal signal; bits 6, 2, 1 have no visible effect; bit 3 is read-only.",
+        seen: &[("vendor INIT", 0xf7)],
+        fields: &[
+            field("V_SENSE_EN", 7, 7, M, "clear: V lost, I replaced by a ~7.9 kHz signal"),
+            field("B6", 6, 6, M, "no visible effect"),
+            field("PLAY_EN5", 5, 5, M, "clear: no audio reaches the amp, sense zero"),
+            field("SENSE_EN4", 4, 4, M, "clear: sense output zero, playback continues"),
+            field("RO3", 3, 3, M, "read-only, reads 0"),
+            field("B2_1", 2, 1, M, "no visible effect"),
+            field("PLAY_EN0", 0, 0, M, "clear: no audio reaches the amp, sense zero"),
+        ],
+        src: M.with(V),
+        evidence: "RT1316-REGISTERS §3, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+    },
+    RegDef {
+        addr: addr::DAC_VOL_CTL,
+        name: "DAC_VOL_CTL",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "How gain changes take effect. Upstream \"DAC Output Vol Control\" enum, our \"RT1316 DAC Volume Ramp\". Not written on MS-16V5 (0xa5 default); 123 other SKUs write 0x65.",
+        seen: &[("default", 0xa5), ("other SKUs", 0x65)],
+        fields: &[
+            field_v("MODE", 7, 6, U, "", &[
+                val(0, "immediately", U), val(1, "zero crossing", U), val(2, "zero crossing + soft ramp", U),
+            ]),
+            field("RATE", 5, 0, N, "0x25 on every observed value; ramp rate?"),
+        ],
+        src: U.with(V),
+        evidence: "RT1316-REGISTERS §4",
+    },
+    RegDef {
+        addr: addr::DAC_GAIN_L,
+        name: "DAC_GAIN_L",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Left digital gain code, 0.375 dB/step (Basic 0xef, Advance 0xf7 = +3 dB, chip default 0xff), confirmed on the speaker voltage via V sense: codes 239 -> 216 -> 192 give -8.6 / -17.6 dB. Only scales the output; does not gate V/I. The kernel interlock caps it at the Basic code.",
+        seen: &[("default", 0xff), ("vendor BASIC", 0xef), ("vendor ADVANCE", 0xf7)],
+        fields: &[field("GAIN", 7, 0, M.with(V), "code; dB = code * 0.375 + offset (offset unmeasured)")],
+        src: M.with(V).with(T),
+        evidence: "RT1316-REGISTERS §4, VI-SENSE §10",
+    },
+    RegDef {
+        addr: addr::DAC_GAIN_R,
+        name: "DAC_GAIN_R",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Right digital gain code, as DAC_GAIN_L.",
+        seen: &[("default", 0xff), ("vendor BASIC", 0xef), ("vendor ADVANCE", 0xf7)],
+        fields: &[field("GAIN", 7, 0, M.with(V), "code")],
+        src: M.with(V).with(T),
+        evidence: "RT1316-REGISTERS §4",
+    },
+    RegDef {
+        addr: 0xc020,
+        name: "I_SENSE_CFG",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "I-sense chain control (vendor INIT and upstream \"for IV sense\" write 0x00). Measured by single-bit flips during playback with spectral checks: bits 1:0 select which speaker feeds each I channel, bit 7 is a real gain step, bits 5/4 switch the left/right I off. The V counterpart is 0xc023. The earlier reading of c020-c025 as two 24-bit trim words is superseded.",
+        seen: &[("vendor INIT", 0x00), ("live", 0x00)],
+        fields: &[
+            field("I_BOOST", 7, 7, M, "set: I data ~+50..+60 dB (both channels)"),
+            field("RO", 6, 6, M, "read-only"),
+            field("I_LEFT_OFF", 5, 5, M, "set: left I lost"),
+            field("I_RIGHT_OFF", 4, 4, M, "set: right I lost"),
+            field("B3_2", 3, 2, M, "small (~1-2 dB) or no visible effect"),
+            field_v("I_SRC", 1, 0, M, "I sense channel source", &[
+                val(0, "normal (left->left, right->right)", M), val(1, "left/right sources swapped", M),
+                val(2, "right channel carries the left speaker", M),
+            ]),
+        ],
+        src: M.with(V).with(U),
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc021,
+        name: "I_SENSE_C021",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Live 0x13, never written by the vendor. Writable mask 0x17; flipping the writable bits had no visible effect.",
+        seen: &[("live", 0x13)],
+        fields: &[],
+        src: M,
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc022,
+        name: "I_SENSE_C022",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Vendor INIT 0xd6 (upstream too). Setting bit 5 or clearing bit 7 corrupts the I data (broadband noise, no tone left; the earlier '+dB' reading was the noise floor rising); bit 6 no visible effect; bit 3 read-only.",
+        seen: &[("vendor INIT", 0xd6)],
+        fields: &[
+            field("B7", 7, 7, M.with(V), "clear: I data corrupt"),
+            field("B5", 5, 5, M, "set: I data corrupt"),
+            field("RO3", 3, 3, M, "read-only"),
+            field("B6", 6, 6, M.with(V), "set by INIT; no visible effect when cleared"),
+            field("B4", 4, 4, M.with(V), "set by INIT; no visible effect when cleared"),
+            field("B2_0", 2, 0, M.with(V), "INIT 0b110; no visible effect when flipped"),
+        ],
+        src: M.with(V).with(U),
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc023,
+        name: "V_SENSE_CFG",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "V-sense chain control (vendor INIT and upstream write 0x00), the counterpart of I_SENSE_CFG; measured by single-bit flips.",
+        seen: &[("vendor INIT", 0x00), ("live", 0x00)],
+        fields: &[
+            field("V_BOOST", 7, 7, M, "set: V data ~+50..+60 dB (both channels)"),
+            field("RO", 6, 6, M, "read-only"),
+            field("V_LEFT_OFF", 5, 5, M, "set: left V lost"),
+            field("V_RIGHT_OFF", 4, 4, M, "set: right V lost"),
+            field("B3_2", 3, 2, M, "small (~1-2 dB) or no visible effect"),
+            field_v("V_SRC", 1, 0, M, "V sense channel source", &[
+                val(0, "normal (left->left, right->right)", M), val(1, "left/right sources swapped", M),
+                val(2, "right channel carries the left speaker", M),
+            ]),
+        ],
+        src: M.with(V).with(U),
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc024,
+        name: "V_SENSE_C024",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Live 0x13, never written by the vendor. Writable mask 0x17; no visible effect.",
+        seen: &[("live", 0x13)],
+        fields: &[],
+        src: M,
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc025,
+        name: "V_SENSE_C025",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Vendor INIT 0xd6. Setting bit 5 or clearing bit 7 corrupts the V data (broadband noise, no tone left); bit 6 no visible effect; bit 3 read-only.",
+        seen: &[("vendor INIT", 0xd6)],
+        fields: &[
+            field("B7", 7, 7, M.with(V), "clear: V data corrupt"),
+            field("B5", 5, 5, M, "set: V data corrupt"),
+            field("RO3", 3, 3, M, "read-only"),
+            field("B6", 6, 6, M.with(V), "set by INIT; no visible effect when cleared"),
+            field("B4", 4, 4, M.with(V), "set by INIT; no visible effect when cleared"),
+            field("B2_0", 2, 0, M.with(V), "INIT 0b110; no visible effect when flipped"),
+        ],
+        src: M.with(V).with(U),
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc031,
+        name: "SPK_MUTE",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Per-speaker mute (live 0x00, never written by the vendor). Setting bit 3 mutes the left speaker (V ~-53 dB), bit 2 the right (V ~-36 dB); bit 6 and the others no visible effect.",
+        seen: &[("live", 0x00)],
+        fields: &[
+            field("MUTE_L", 3, 3, M, "set: left speaker muted"),
+            field("MUTE_R", 2, 2, M, "set: right speaker muted"),
+        ],
+        src: M,
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc033,
+        name: "PATH_C033",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Live 0x01. Setting bit 5 stops audio reaching the amp (status 'silent', sense zero). Writable mask 0x77; other bits no visible effect.",
+        seen: &[("live", 0x01)],
+        fields: &[field("PLAY_DIS", 5, 5, M, "set: no audio reaches the amp")],
+        src: M,
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc034,
+        name: "PATH_C034",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Live 0x27. Setting bit 7 stops audio reaching the amp. Bit 3 read-only; other bits no visible effect.",
+        seen: &[("live", 0x27)],
+        fields: &[field("PLAY_DIS", 7, 7, M, "set: no audio reaches the amp")],
+        src: M,
+        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+    },
+    RegDef {
+        addr: 0xc050,
+        name: "CTRL_C050",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT writes c050-c054 = 80 7f 00 70 00 (two SKUs differ in c051/c053). Upstream SoundWire writes 0x83. Flipping any single bit of c050-c054 had no visible effect at -30 dBFS (all bits writable).",
+        seen: &[("vendor INIT", 0x80)],
+        fields: &[],
+        src: V,
+        evidence: "RT1316-REGISTERS §5, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+    },
+    RegDef {
+        addr: 0xc051,
+        name: "CTRL_C051",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x7f (part of the ctrl group). Every bit writable; flipping single bits had no visible effect at -48 dBFS.",
+        seen: &[("vendor INIT", 0x7f)],
+        fields: &[],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+    },
+    RegDef {
+        addr: 0xc052,
+        name: "CTRL_C052",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x00 (part of the ctrl group). Every bit writable; flipping single bits had no visible effect at -48 dBFS.",
+        seen: &[("vendor INIT", 0x00)],
+        fields: &[],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+    },
+    RegDef {
+        addr: 0xc053,
+        name: "CTRL_C053",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x70 (part of the ctrl group). Every bit writable; flipping single bits had no visible effect at -48 dBFS.",
+        seen: &[("vendor INIT", 0x70)],
+        fields: &[],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+    },
+    RegDef {
+        addr: 0xc054,
+        name: "CTRL_C054",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x00 (part of the ctrl group). Every bit writable; flipping single bits had no visible effect at -48 dBFS.",
+        seen: &[("vendor INIT", 0x00)],
+        fields: &[],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+    },
+    RegDef {
+        addr: addr::DAI_CTRL1,
+        name: "DAI_CTRL1",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Sense transmit interface (I2S/TDM TX) configuration; playback is not affected by any bit. 0x87 on single-amp machines (also the firmware value); dual-amp SKUs write 0x8f for the first amp and 0x9f for the second (which then transmits in the other slot pair). Upstream SoundWire writes 0xb0. Measured with single-bit changes from 0x87.",
+        seen: &[("firmware", 0x87), ("vendor single amp", 0x87), ("vendor dual amp #1", 0x8f), ("vendor dual amp #2", 0x9f)],
+        fields: &[
+            field("TX_FMT", 7, 7, M.with(V), "clear: frame misaligned (all four tags on both channels); 1 in every I2S config"),
+            field("B6", 6, 6, M, "set: I left partly displaced"),
+            field("TX_SLOT_OFS", 5, 4, M.with(V), "non-zero moves the sense data out of slots 0/1 (zeros in a 2-slot capture); the second amp of a pair uses 1"),
+            field("TDM4", 3, 3, V.with(M), "set by every dual-amp (4-slot) SKU, which leave IV_TX_CTRL bit 4 clear: probably the 4-slot sense mode; no effect in a 2-slot capture"),
+            field("B2", 2, 2, M, "no visible effect when cleared"),
+            field("TX_I_EN", 1, 1, M, "clear removes the I sense slots"),
+            field("TX_V_EN", 0, 0, M, "clear removes the V sense slots"),
+        ],
+        src: M.with(V).with(T).with(B),
+        evidence: "RT1316-REGISTERS §6, regmap/bitexp-2026-10-13, RT1316-RE-CORROBORATION (RT1308 IV_SENSE = 0x87010000)",
+    },
+    RegDef {
+        addr: addr::IV_TX_CTRL,
+        name: "IV_TX_CTRL",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Sense output control (with DAI_CTRL1 the top bytes of RT1308's IV_SENSE layout, 0x87 0x01). Bit 4 enables the V/I sense data in the 2-slot single-amp layout used here: with 0x01 (firmware) the samples are exact zeros, with 0x11 (vendor INIT and both mode events) they carry live V/I. Dual-amp SKUs never set bit 4 (0x01 / 0x0b) and set DAI_CTRL1 bit 3 instead, so 4-slot setups enable sense differently. Bits 3:0 place I and V in the transmit frame.",
+        seen: &[("firmware", 0x01), ("vendor INIT/MODE", 0x11), ("vendor dual amp #2", 0x0b)],
+        fields: &[
+            field_v("SENSE_EN", 4, 4, M.with(V).with(T), "V/I sense output enable", &[
+                val(0, "sense output zero", M), val(1, "sense output live", M),
+            ]),
+            field("I_SLOT", 3, 2, M.with(V), "I sense transmit slot select: 0 = slots 0/1; other values drop I from our slots (second amp of a pair: 2)"),
+            field("V_SLOT", 1, 0, M.with(V), "V sense transmit slot select: 1 = slots 0/1; 0 or 3 drop V (second amp of a pair: 3)"),
+            field("RO", 7, 5, M, "read-only, reads 0"),
+        ],
+        src: M.with(V).with(T).with(B),
+        evidence: "VI-SENSE §10, RT1316-REGISTERS §6, regmap/bitexp-2026-10-13, RT1316-RE-CORROBORATION",
+    },
+    RegDef {
+        addr: 0xc093,
+        name: "SIG_STATUS",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Silence detection. Vendor INIT writes 0x80; the vendor driver's RtkAmp_SetSilenceDetect writes 0x80 (on) / 0x00 (off), the same place where it sets RT1308's upstream-named silence-detection enable. The Windows trace of an R0 calibration shows it running: at V/I start it writes c093 = 0x00 and cf02 = 0x10 (silence detection off, so sense keeps flowing during calibration), then 0x80 / 0x00 again after the stream closes. Reads 0x87 idle and with digital silence, 0x81 while a tone plays.",
+        seen: &[("vendor INIT", 0x80), ("idle/silence", 0x87), ("tone", 0x81)],
+        fields: &[
+            field("SIL_DET_EN", 7, 7, V.with(X).with(B).with(T), "silence detection enable (written 1, reads back); off during R0 calibration"),
+            field("SILENT", 2, 1, M, "both set while the input is silent, clear with signal"),
+            field("B0", 0, 0, M, "always 1"),
+        ],
+        src: M.with(V).with(B).with(X).with(T),
+        evidence: "regmap/snapshots-2026-10-13, regmap/RT1316-RE-CORROBORATION.md, winout2 RtkAudioTrace.etl 170.6 s / 176.2 s",
+    },
+    RegDef {
+        addr: 0xc09a,
+        name: "SENSE_TX_C09A",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Live 0x30, never written by the vendor. Sense transmit mapping: setting bit 0 or 1 drops V and puts I in all slots (I appears at half its frequency: twice the sample rate); setting bit 2 swaps the two sense channels (channel 0 then carries tags 1/3); bit 3 read-only; bits 4-7 no visible effect.",
+        seen: &[("live", 0x30)],
+        fields: &[
+            field("RO3", 3, 3, M, "read-only"),
+            field("CH_SWAP", 2, 2, M, "set: sense channels swapped"),
+            field("I_ONLY", 1, 0, M, "set: V dropped, I in all slots at double rate"),
+        ],
+        src: M,
+        evidence: "regmap/bitexp-2026-10-13 (results-more-b.jsonl)",
+    },
+    RegDef {
+        addr: addr::PWR_CTRL,
+        name: "PWR_CTRL",
+        access: Access::WriteControlReadStatus,
+        width: 8,
+        doc: "Write 0x71 = on, 0x70 = off (vendor POWERON/POWEROFF; 5 SKUs use 0x7b/0x7a, upstream SoundWire 0x7b). Reads are status: 0x00 off, 0x61 on and silent, 0x71 on with signal. Never read-modify-write.",
+        seen: &[("read off", 0x00), ("read on, silent", 0x61), ("read on, signal", 0x71), ("write on", 0x71), ("write off", 0x70)],
+        fields: &[
+            field_v("ON", 0, 0, M.with(V), "write: amplifier on; read: powered", &[val(0, "off", M), val(1, "on", M)]),
+            field("SIG", 4, 4, M, "read: non-zero signal present (write: always 1)"),
+            field("ACTIVE", 6, 5, M.with(V), "read: set while powered (write: always 11)"),
+            field("OPT3_1", 3, 1, V.with(U), "write: bits 3 and 1 set by upstream SDW and 5 SKUs; meaning unknown"),
+        ],
+        src: M.with(V).with(T),
+        evidence: "VI-SENSE §5.3/§7.2, regmap/snapshots-2026-10-13",
+    },
+    RegDef {
+        addr: addr::PWR_STATUS,
+        name: "PWR_STATUS",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Vendor INIT writes 0x80. Bits 2:0 read 7 only while the amplifier is powered.",
+        seen: &[("vendor INIT", 0x80), ("off", 0x80), ("on", 0x87)],
+        fields: &[
+            field("B7", 7, 7, V, "written 1"),
+            field("PWR_GOOD", 2, 0, M, "per-block power-good flags, all set while on"),
+        ],
+        src: M.with(V),
+        evidence: "RT1316-REGISTERS §6, regmap/snapshots-2026-10-13",
+    },
+    RegDef {
+        addr: 0xc0a0,
+        name: "PATH_STATUS",
+        access: Access::ReadOnly,
+        width: 8,
+        doc: "Never written. 0x21 off, 0x63 on and silent, 0x62 on with signal.",
+        seen: &[("off", 0x21), ("on, silent", 0x63), ("on, signal", 0x62)],
+        fields: &[
+            field("ACTIVE6", 6, 6, M, "set while powered"),
+            field("B5", 5, 5, M, "always 1"),
+            field("ACTIVE1", 1, 1, M, "set while powered"),
+            field("SILENT", 0, 0, M, "set unless a signal plays"),
+        ],
+        src: M,
+        evidence: "regmap/snapshots-2026-10-13",
+    },
+    RegDef {
+        addr: 0xc0a2,
+        name: "MUTE_C0A2",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x01. Setting bit 1, 4 or 5 attenuates the speaker drive by ~35-53 dB (a mute/standby) and clears PWR_CTRL status bit 6 (reads 0x31). Bits 0, 2, 3 have no visible effect; bits 7:6 are read-only.",
+        seen: &[("vendor INIT", 0x01)],
+        fields: &[
+            field("RO", 7, 6, M, "read-only"),
+            field("MUTE5", 5, 5, M, "set: output ~-40 dB"),
+            field("MUTE4", 4, 4, M, "set: output ~-40 dB"),
+            field("B3_2", 3, 2, M, "no visible effect"),
+            field("MUTE1", 1, 1, M, "set: output ~-35 dB"),
+            field("B0", 0, 0, M.with(V), "set by INIT; no visible effect when cleared"),
+        ],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+    },
+    RegDef {
+        addr: 0xc0a3,
+        name: "PWR_CTRL2",
+        access: Access::Unknown,
+        width: 8,
+        doc: "Same 0x7x pattern as PWR_CTRL; upstream SoundWire writes 0x71, vendor never writes it. Live 0x70 while V/I works, so not needed for I2S.",
+        seen: &[("live", 0x70), ("upstream sdw", 0x71)],
+        fields: &[],
+        src: U.with(M),
+        evidence: "RT1316-REGISTERS §6",
+    },
+    RegDef {
+        addr: 0xc0b0,
+        name: "SENSE_MODE_C0B0",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Live 0x00 (vendor never writes it; upstream SoundWire writes 0x77 \"for IV sense\"). Setting any of bits 2:0 drops V and puts I in all slots at double rate (I-only test mode); any of bits 6:4 raises V by a real ~+45 dB; bits 3 and 7 no visible effect. Keep 0 for I2S.",
+        seen: &[("live", 0x00), ("upstream sdw", 0x77)],
+        fields: &[
+            field("V_MODE", 6, 4, M.with(U), "non-zero: V raised ~+45 dB"),
+            field("I_MODE", 2, 0, M.with(U), "non-zero: I-only sense at double rate"),
+        ],
+        src: M.with(U),
+        evidence: "regmap/bitexp-2026-10-13 (results-more-b.jsonl)",
+    },
+    RegDef {
+        addr: addr::VENDOR_ID,
+        name: "VENDOR_ID",
+        access: Access::ReadOnly,
+        width: 16,
+        doc: "0x10ec, big-endian; read as one 2-byte transaction. The vendor driver's amp scan and ours check it.",
+        seen: &[("read", 0x10ec)],
+        fields: &[],
+        src: M.with(T),
+        evidence: "RT1316-REGISTERS §7",
+    },
+    RegDef {
+        addr: addr::DEVICE_ID,
+        name: "DEVICE_ID",
+        access: Access::ReadOnly,
+        width: 16,
+        doc: "0x1316, big-endian.",
+        seen: &[("read", 0x1316)],
+        fields: &[],
+        src: M.with(T),
+        evidence: "RT1316-REGISTERS §7",
+    },
+    RegDef {
+        addr: addr::VERSION_ID,
+        name: "VERSION_ID",
+        access: Access::ReadOnly,
+        width: 8,
+        doc: "Chip revision (0x02 here; RT1308 calls version 2 VER_C).",
+        seen: &[("read", 0x02)],
+        fields: &[],
+        src: M.with(B).with(I),
+        evidence: "RT1316-REGISTERS §7",
+    },
+    RegDef {
+        addr: 0xc200,
+        name: "EQ_CTRL1",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "109 SKUs write 0xc0 in INIT; MS-16V5 leaves 0x40. EQ/biquad control.",
+        seen: &[("live", 0x40), ("other SKUs", 0xc0)],
+        fields: &[],
+        src: V.with(I),
+        evidence: "RT1316-REGISTERS §8",
+    },
+    RegDef {
+        addr: 0xc202,
+        name: "EQ_EN",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Biquad bank enables. 65 SKUs set 0xc0 in POWERON and 0x00 in POWEROFF. MS-16V5: 0 (EQ off, coefficients identity). Biquads are 5 x 32-bit big-endian Q4.27 words (b0 b1 b2 a1 a2, 20-byte stride) at c203 (L1), c217 (L2), c22b (R1), c23f (R2), c303..c352 (second bank); gains at c261-c270; DRC records at c380-c3a3.",
+        seen: &[("live", 0x00), ("other SKUs on", 0xc0)],
+        fields: &[field("BANK_EN", 7, 6, V.with(I), "one enable per bank or channel")],
+        src: V.with(I),
+        evidence: "RT1316-REGISTERS §8",
+    },
+    RegDef {
+        addr: 0xc40d,
+        name: "MEAS_C40D",
+        access: Access::ReadOnly,
+        width: 8,
+        doc: "0x3a (58). Constant in every state measured: idle, digital silence, a 1 kHz tone up to -3 dBFS and 3 min of -12 dBFS pink noise plus cool-down (voice coils warmed < 1 K). Not a live measurement at these levels; more likely a static trim. Whether it tracks die temperature under real thermal load is untested.",
+        seen: &[("live", 0x3a)],
+        fields: &[],
+        src: I,
+        evidence: "RT1316-REGISTERS §9, regmap/snapshots-2026-10-13/poll-temp.txt, regmap/loudtest-2026-10-13",
+    },
+    RegDef {
+        addr: 0xc427,
+        name: "MEAS_C427",
+        access: Access::ReadOnly,
+        width: 8,
+        doc: "c427-c428 = 0xff 0x1f, marked volatile upstream, yet constant in every measured state (idle to -3 dBFS, 3 min pink noise). Saturated or idle code; meaning unknown.",
+        seen: &[("live", 0xff)],
+        fields: &[],
+        src: U.with(I),
+        evidence: "RT1316-REGISTERS §9",
+    },
+    RegDef {
+        addr: 0xc602,
+        name: "SENSE_CFG_L",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Left I-sense configuration (vendor INIT and upstream \"for IV sense\" write 0x07); c603 is the right channel. Clearing bit 0, 1 or 2 corrupts the left I data (no tone left; the dB drop read earlier was the tone vanishing into noise); V and playback are unaffected. Bits 4:3 no visible effect; bits 7:5 read-only.",
+        seen: &[("vendor INIT", 0x07)],
+        fields: &[
+            field("RO", 7, 5, M, "read-only"),
+            field("B4_3", 4, 3, M, "no visible effect"),
+            field("I_CFG", 2, 0, M.with(V).with(U), "7 = normal; other values corrupt the I sense data"),
+        ],
+        src: M.with(V).with(U),
+        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+    },
+    RegDef {
+        addr: 0xc603,
+        name: "SENSE_CFG_R",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Right I-sense configuration, as SENSE_CFG_L (clearing bit 0, 1 or 2 corrupts the right I data).",
+        seen: &[("vendor INIT", 0x07)],
+        fields: &[
+            field("RO", 7, 5, M, "read-only"),
+            field("B4_3", 4, 3, M, "no visible effect"),
+            field("I_CFG", 2, 0, M.with(V).with(U), "7 = normal"),
+        ],
+        src: M.with(V).with(U),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+    },
+    RegDef {
+        addr: addr::IV_MIX,
+        name: "IV_MIX",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "I/V sense mixer. Bits 3:0 are inverted path switches (upstream \"Isense/Vsense Mixer Switch\", our \"RT1316 Isense/Vsense Switch\"); vendor INIT writes 0xf0 (all on). Bits 7:4 set by INIT, meaning unknown (default 0x30).",
+        seen: &[("default", 0x30), ("vendor INIT", 0xf0)],
+        fields: &[
+            field("B7_6", 7, 6, V, "set by vendor INIT"),
+            field("B5_4", 5, 4, U, "set by default"),
+            field_v("V_LEFT_OFF", 3, 3, U, "", ON_OFF_INV),
+            field_v("I_LEFT_OFF", 2, 2, U, "", ON_OFF_INV),
+            field_v("V_RIGHT_OFF", 1, 1, U, "", ON_OFF_INV),
+            field_v("I_RIGHT_OFF", 0, 0, U, "", ON_OFF_INV),
+        ],
+        src: U.with(V).with(M),
+        evidence: "RT1316-REGISTERS §10 (rt1316-sdw.c kcontrols)",
+    },
+    RegDef {
+        addr: 0xc60b,
+        name: "PROT_C60B",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0xff, upstream SoundWire 0x10. Clearing bit 7 or bit 6 (or writing 0x00) replaces the sense content with an internal ~10 kHz signal on both V and left I (probably a sense self-test source); bit 0 clear has no visible effect.",
+        seen: &[("vendor INIT", 0xff), ("upstream sdw", 0x10)],
+        fields: &[
+            field("SENSE_SRC", 7, 6, M, "both set: real V/I; clearing either injects an internal ~10 kHz signal"),
+            field("B5_1", 5, 1, V, "set by INIT; not flipped individually"),
+            field("B0", 0, 0, M.with(V), "set by INIT; no visible effect when cleared"),
+        ],
+        src: M.with(V).with(U),
+        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13",
+    },
+    RegDef {
+        addr: 0xc60c,
+        name: "PROT_C60C",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Per-channel output drive bits (vendor INIT 0x37). Writable mask 0x37: bits 3, 6, 7 read 0. Clearing bit 1 (left) or bit 2 (right) drops that speaker's voltage by ~18 dB and current by ~30 dB at -30 dBFS, independent per channel. Bits 0, 4, 5 show no effect. (An earlier reading as a limiter threshold is superseded.)",
+        seen: &[("vendor INIT", 0x37)],
+        fields: &[
+            field("RO7_6", 7, 6, M, "read-only"),
+            field("B5", 5, 5, M.with(V), "set by INIT; no effect when cleared"),
+            field("B4", 4, 4, M.with(V), "set by INIT; no effect when cleared"),
+            field("RO3", 3, 3, M, "read-only"),
+            field("R_DRIVE", 2, 2, M, "clear: right speaker ~-18 dB V / ~-30 dB I"),
+            field("L_DRIVE", 1, 1, M, "clear: left speaker ~-18 dB V / ~-30 dB I"),
+            field("B0", 0, 0, M.with(V), "set by INIT; no effect when cleared"),
+        ],
+        src: M.with(V),
+        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13 (results-round2.jsonl)",
+    },
+    RegDef {
+        addr: addr::PROT_EN,
+        name: "PROT_EN",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Protection/output control: vendor PROTECTION_ON/OFF, upstream and firmware all use 0x05. Clearing bit 2 lowers the speaker drive (V and I) by ~6.3 dB; bits 0, 3 and 6 show no effect at -30 dBFS; bits 1 and 7 are read-only.",
+        seen: &[("firmware", 0x05), ("vendor PRON/PROF", 0x05), ("upstream sdw", 0x05)],
+        fields: &[
+            field("RO7", 7, 7, M, "read-only"),
+            field("OUT_6DB", 2, 2, M, "clear: output ~6.3 dB lower"),
+            field("RO1", 1, 1, M, "read-only"),
+            field("B0", 0, 0, M.with(V), "set in every observed value; no effect when cleared at -30 dBFS"),
+        ],
+        src: M.with(V).with(U).with(T),
+        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13",
+    },
+    RegDef {
+        addr: 0xc60f,
+        name: "OUT_GAIN_C60F",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Output gain steps (live 0x01, never written by the vendor): setting bit 2 raises both speakers by ~+3 dB, bit 3 by ~+6 dB (V and I together, so the drive itself). Writable mask 0x1f; bits 7:5 read-only.",
+        seen: &[("live", 0x01)],
+        fields: &[
+            field("RO", 7, 5, M, "read-only"),
+            field("GAIN_6DB", 3, 3, M, "set: output ~+6 dB"),
+            field("GAIN_3DB", 2, 2, M, "set: output ~+3 dB"),
+        ],
+        src: M,
+        evidence: "regmap/bitexp-2026-10-13 (results-more-b.jsonl)",
+    },
+    RegDef {
+        addr: 0xc612,
+        name: "PATH_C612",
+        access: Access::Mixed,
+        width: 8,
+        doc: "Vendor INIT 0x16. Clearing bit 4 makes the amp see silence (status 'silent', sense output zero) while playback runs: a playback data-path enable. Bit 5 is read-only.",
+        seen: &[("vendor INIT", 0x16)],
+        fields: &[
+            field("RO5", 5, 5, M, "read-only"),
+            field("RX_EN", 4, 4, M, "clear: no audio reaches the amp"),
+            field("B2_1", 2, 1, V, "set by INIT; not flipped individually"),
+        ],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13",
+    },
+    RegDef {
+        addr: 0xc614,
+        name: "PROT_C614",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "c614-c617 = 20 0a 02 00, written identically by vendor INIT and upstream SoundWire. Changing c614/c615/c616 (to 0x00 and other values) had no observable effect at -30 dBFS; c614 bit 6 is read-only.",
+        seen: &[("vendor INIT", 0x20)],
+        fields: &[],
+        src: V.with(U),
+        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13",
+    },
+    RegDef {
+        addr: 0xc615,
+        name: "PROT_C615",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x0a (part of the prot group). Every bit writable; flipping single bits had no visible effect at -48 dBFS.",
+        seen: &[("vendor INIT", 0x0a)],
+        fields: &[],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+    },
+    RegDef {
+        addr: 0xc616,
+        name: "PROT_C616",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x02 (part of the prot group). Every bit writable; flipping single bits had no visible effect at -48 dBFS.",
+        seen: &[("vendor INIT", 0x02)],
+        fields: &[],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+    },
+    RegDef {
+        addr: 0xc617,
+        name: "PROT_C617",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x00 (part of the prot group). Every bit writable; flipping single bits had no visible effect at -48 dBFS.",
+        seen: &[("vendor INIT", 0x00)],
+        fields: &[],
+        src: M.with(V),
+        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+    },
+    RegDef {
+        addr: 0xc710,
+        name: "PLL_C710",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "c710-c715 = 17 80 26 06 80 06: the bytes the RT1308 SoundWire driver writes to its PLL_1/PLL_2. Firmware and upstream blind write agree; do not touch. Nibble flips across c700-c7b4: c700 bits 7:4 stop the amp's input and sense (clock/PLL enables); c730-c732 change the sense data (sense ADC analog block); everything else in c702-c7b4 had no visible effect, with many read-only bits (see rt1316::WRITABLE). No register in c000-c7b4 swaps the playback channels.",
+        seen: &[("live", 0x17)],
+        fields: &[],
+        src: B.with(U).with(I),
+        evidence: "RT1316-REGISTERS §11, regmap/bitexp-2026-10-13 (results-c7xx.jsonl)",
+    },
+    RegDef {
+        addr: 0xc730,
+        name: "ANA_C730",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Vendor INIT 0x06 (first byte of the c730-c735 block, live 06 00 3e 80 80 06): the sense ADC analog block. Nibble flips in c730-c732 lower or remove V/I (V lost with the high nibble of c730/c731, -20..-34 dB with the low nibble of c731); playback unaffected.",
+        seen: &[("vendor INIT", 0x06)],
+        fields: &[],
+        src: M.with(V),
+        evidence: "RT1316-REGISTERS §11, regmap/bitexp-2026-10-13 (results-c7xx.jsonl)",
+    },
+    RegDef {
+        addr: 0xcf02,
+        name: "SIG_FLAG_CF02",
+        access: Access::ReadOnly,
+        width: 8,
+        doc: "Bit 7 set while a signal plays (0x80 during the tone, 0x00 otherwise). The vendor driver writes 0x00 with silence detection on and 0x10 with it off (RtkAmp_SetSilenceDetect), so bit 4 is a silence-detect related control.",
+        seen: &[("idle/silence", 0x00), ("tone", 0x80), ("windows, silence detect off", 0x10)],
+        fields: &[
+            field("SIG", 7, 7, M, "signal present"),
+            field("SIL_DET_CTL", 4, 4, X.with(T), "written 1 while silence detection is off (R0 calibration)"),
+        ],
+        src: M.with(X).with(T),
+        evidence: "regmap/snapshots-2026-10-13, regmap/RT1316-RE-CORROBORATION.md",
+    },
+    RegDef {
+        addr: 0xd101,
+        name: "D101",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Interface/standby control (vendor INIT 0x00; upstream SoundWire 0xf0, rt1017 0xa0). Measured: bit 5 set shuts the amp down (PWR_CTRL reads 0x01, PATH_STATUS 0x21); bit 7 set stops audio reaching the amp; bit 6 set: the sense data is frequency-scaled (a 1 kHz stimulus shows at 2.5-6 kHz), i.e. an interface clock/rate change; bit 4 no visible effect; bits 3:0 read-only. Upstream's 0xf0 (SoundWire) would disable the I2S path, as expected.",
+        seen: &[("vendor INIT", 0x00), ("upstream sdw", 0xf0)],
+        fields: &[
+            field("I2S_RX_DIS", 7, 7, M, "set: no audio reaches the amp"),
+            field("RATE6", 6, 6, M, "set: sense data frequency-scaled (1 kHz shows at 2.5-6 kHz): an interface clock/rate change"),
+            field("STANDBY", 5, 5, M, "set: amp shuts down"),
+            field("B4", 4, 4, M, "no visible effect"),
+            field("RO", 3, 0, M, "read-only"),
+        ],
+        src: M.with(V).with(U),
+        evidence: "RT1316-REGISTERS §12, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+    },
+];
+
+/// Measured write behaviour from the single-bit experiments: `(address, bits tested, bits that
+/// read back as written)`. Tested bits that did not read back are read-only.
+pub static WRITABLE: &[(u32, u8, u8)] = &[
+    (0xc007, 0xff, 0xff),
+    (0xc008, 0xff, 0xff),
+    (0xc00a, 0xff, 0xf8),
+    (0xc00b, 0x18, 0x18),
+    (0xc00f, 0xff, 0xf7),
+    (0xc014, 0xff, 0xff),
+    (0xc015, 0xff, 0xff),
+    (0xc016, 0xff, 0xff),
+    (0xc017, 0xff, 0xff),
+    (0xc020, 0xff, 0xbf),
+    (0xc021, 0xff, 0x17),
+    (0xc022, 0xff, 0xf7),
+    (0xc023, 0xff, 0xbf),
+    (0xc024, 0xff, 0x17),
+    (0xc025, 0xff, 0xf7),
+    (0xc030, 0xff, 0x77),
+    (0xc031, 0xff, 0xff),
+    (0xc032, 0xbf, 0x37),
+    (0xc033, 0xff, 0x77),
+    (0xc034, 0xff, 0xf7),
+    (0xc050, 0xff, 0xff),
+    (0xc051, 0xff, 0xff),
+    (0xc052, 0xff, 0xff),
+    (0xc053, 0xff, 0xff),
+    (0xc054, 0xff, 0xff),
+    (0xc055, 0xff, 0x00),
+    (0xc060, 0xff, 0x67),
+    (0xc073, 0xff, 0x00),
+    (0xc090, 0xff, 0xff),
+    (0xc091, 0xef, 0x0f),
+    (0xc094, 0xff, 0x77),
+    (0xc09a, 0xff, 0xf7),
+    (0xc0a2, 0xff, 0x3f),
+    (0xc0b0, 0xff, 0xff),
+    (0xc102, 0xff, 0xf8),
+    (0xc106, 0xff, 0xff),
+    (0xc200, 0xff, 0x70),
+    (0xc201, 0xff, 0x00),
+    (0xc202, 0xff, 0xff),
+    (0xc602, 0xff, 0x1f),
+    (0xc603, 0xff, 0x1f),
+    (0xc604, 0xff, 0x0f),
+    (0xc606, 0xff, 0x7f),
+    (0xc607, 0xff, 0x0f),
+    (0xc608, 0xff, 0x7f),
+    (0xc609, 0xff, 0xff),
+    (0xc60a, 0xff, 0xff),
+    (0xc60b, 0xff, 0xff),
+    (0xc60c, 0xff, 0x37),
+    (0xc60d, 0xff, 0x7f),
+    (0xc60e, 0xcf, 0x4d),
+    (0xc60f, 0xff, 0x1f),
+    (0xc610, 0xff, 0xff),
+    (0xc611, 0xff, 0x0f),
+    (0xc612, 0x30, 0x10),
+    (0xc613, 0xff, 0x3f),
+    (0xc614, 0x60, 0x20),
+    (0xc615, 0x1a, 0x1a),
+    (0xc616, 0x06, 0x06),
+    (0xc617, 0xff, 0xff),
+    (0xd101, 0xff, 0xf0),
+];
+
+/// Registers where every writable bit was flipped during playback with no visible effect on the
+/// speaker drive, the V/I sense data or the status registers (at -48 dBFS effective level).
+pub const NO_VISIBLE_EFFECT: &[u32] = &[
+    0xc014, 0xc015, 0xc016, 0xc017, 0xc021, 0xc024, 0xc030, 0xc032, 0xc050, 0xc051, 0xc052, 0xc053,
+    0xc054, 0xc055, 0xc060, 0xc073, 0xc094, 0xc102, 0xc106, 0xc200, 0xc201, 0xc202, 0xc606, 0xc607,
+    0xc608, 0xc609, 0xc60a, 0xc60d, 0xc610, 0xc611, 0xc613, 0xc617,
+];
+
+/// Multi-byte blocks that are better described as a whole.
+pub static BLOCKS: &[(u32, u32, &str, crate::Sources)] = &[
+    (0xc203, 0xc252, "biquads L1 L2 R1 R2: 5 x BE32 Q4.27 (b0 b1 b2 a1 a2) each", V.with(M)),
+    (0xc261, 0xc270, "four BE32 Q4.27 gains (pre/post L/R?)", V.with(I)),
+    (0xc303, 0xc352, "second biquad bank L3 L4 R3 R4", V.with(I)),
+    (0xc380, 0xc3a3, "DRC records, 9 bytes each (DRC1 L/R, DRC2 L/R)", V.with(I)),
+    (0xc700, 0xc7b4, "PLL/analog blocks, 6 bytes at a 0x10 stride", B.with(I)),
+];
+
+/// Register writes that come from upstream's `SoundWire` setup and must not be copied to the I2S
+/// configuration.
+pub const SDW_ONLY_WRITES: &[(u32, u8)] = &[
+    (0xc001, 0x45), (0xc00b, 0x30), (0xc00f, 0x01), (0xc050, 0x83), (0xc090, 0xb0),
+    (0xc09c, 0x7b), (0xc0a3, 0x71), (0xc0b0, 0x77), (0xc60b, 0x10), (0xd101, 0xf0), (0xd103, 0x9b),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::find;
+
+    #[test]
+    fn sense_enable_decodes() {
+        let r = find(REGS, addr::IV_TX_CTRL).expect("c091 in table");
+        let f: Vec<_> = r.decode(0x11).collect();
+        assert_eq!(f[0].field.name, "SENSE_EN");
+        assert_eq!(f[0].value, 1);
+        assert_eq!(f[0].name.map(|v| v.name), Some("sense output live"));
+        assert_eq!(u32::from(iv_tx::SENSE_EN), 1 << f[0].field.lsb);
+    }
+
+    #[test]
+    fn power_status() {
+        assert_eq!(0x71 & pwr::ST_SIGNAL, pwr::ST_SIGNAL);
+        assert_eq!(0x61 & pwr::ST_SIGNAL, 0);
+        assert_eq!(0x61 & (pwr::ST_ON | pwr::ST_ACTIVE), 0x61);
+    }
+
+    #[test]
+    fn table_sorted_unique_and_fields_fit() {
+        for w in REGS.windows(2) {
+            assert!(w[0].addr < w[1].addr, "{:#x} !< {:#x}", w[0].addr, w[1].addr);
+        }
+        for r in REGS {
+            let mut seen = 0u32;
+            for f in r.fields {
+                assert!(f.msb >= f.lsb, "{} {}", r.name, f.name);
+                assert!(f.msb < r.width, "{} {}", r.name, f.name);
+                assert_eq!(seen & f.mask(), 0, "{} {} overlaps", r.name, f.name);
+                seen |= f.mask();
+            }
+        }
+    }
+
+    #[test]
+    fn read_only_fields_match_measured_masks() {
+        for w in WRITABLE.windows(2) {
+            assert!(w[0].0 < w[1].0);
+        }
+        for &(addr, tested, writable) in WRITABLE {
+            let Some(r) = find(REGS, addr) else { continue };
+            for f in r.fields.iter().filter(|f| f.name.starts_with("RO")) {
+                let m = u8::try_from(f.mask()).expect("byte register");
+                assert_eq!(m & tested & writable, 0, "{} {} claims RO but bits read back", r.name, f.name);
+            }
+        }
+    }
+
+    #[test]
+    fn gain_step() {
+        assert!((gain_delta_db(0xef, 0xf7) - 3.0).abs() < 1e-6);
+    }
+}

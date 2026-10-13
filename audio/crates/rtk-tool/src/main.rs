@@ -11,6 +11,7 @@ mod etl_cmd;
 mod inventory;
 mod oracle;
 mod probe;
+mod regs_cmd;
 mod select;
 mod sentinel;
 mod ssid;
@@ -135,6 +136,8 @@ enum Command {
     Amp(AmpArgs),
     /// Decode an ETW trace (.etl) of RTKVHD64.sys: verbs, COEFs, amp I2C, V/I and stream state.
     Etl(etl_cmd::EtlArgs),
+    /// Provenance-tagged register maps (RT1316, ALC274 COEFs): list them or annotate a dump.
+    Regs(regs_cmd::RegsArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -643,6 +646,7 @@ fn run(cli: &Cli) -> Result<String> {
         Command::Probe(args) => probe(dat, args, cli.force_bridge),
         Command::Amp(args) => amp_command(dat, args, cli.force_bridge),
         Command::Etl(args) => etl_cmd::command(args),
+        Command::Regs(args) => regs_cmd::command(args),
     }
 }
 

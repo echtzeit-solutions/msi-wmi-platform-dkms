@@ -25,6 +25,7 @@ rtkampi = { path = "../rtkampi" }
 rtam = { path = "../rtam" }
 hda-bridge = { path = "../hda-bridge" }
 etl = { path = "../etl" }
+rtk-regs = { path = "../rtk-regs" }
 
 [dev-dependencies]
 hda-bridge = { path = "../hda-bridge", features = ["testutil"] }

@@ -223,6 +223,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtk-regs"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "rtk-tool"
 version = "0.1.0"
 dependencies = [
@@ -233,6 +240,7 @@ dependencies = [
  "nix",
  "rtaiodat",
  "rtam",
+ "rtk-regs",
  "rtkampi",
  "serde",
  "serde_json",
