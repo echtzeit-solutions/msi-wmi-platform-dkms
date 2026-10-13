@@ -48,6 +48,8 @@ sudo ./install-dkms.sh remove
   until the client that locked them writes `0xdec1be15` to `Speaker Volume
   Unlock` at least every 250 ms of playback. `Speaker Sample Rate` reports the
   speaker rate while playing. Module parameter `interlock=0` removes the cap.
+- Runs the current mode sequence at probe. Firmware leaves `0xc091` bit 4 clear, which
+  holds the I/V sense output (codec ADC 0x07 loopback) at zero; see `../VI-SENSE.md` §10.
 - Writes the register cache back if the amplifier lost its state over suspend.
 - Register access for debugging: `/sys/kernel/debug/regmap/*rt1316*`.
 

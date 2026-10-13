@@ -1,4 +1,4 @@
-From ca26752fe24657c575341c673e14c88c54a51f7d Mon Sep 17 00:00:00 2001
+From 27b6e304bbe776fc671693a4be0dc488b2a9dd68 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 21:18:23 +0200
 Subject: [PATCH 5/7] ALSA: hda: add RT1316 side codec on the Realtek codec I2C
@@ -19,7 +19,10 @@ Optional per-model sequences (power on/off, Basic/Advance mode, INIT) come
 from a "RTAM" tuning file, realtek/rt1316-hda-<ssid>.bin, which users
 generate from their own vendor driver package; it is validated strictly
 (CRC, SSID, amplifier, register range, bounded delays). Without it the
-driver uses the plain power register values. After a resume that lost the
+driver uses the plain power register values. At probe the driver runs
+the current mode sequence: firmware leaves register 0xc091 bit 4 clear,
+which holds the I/V sense output at zero, and both mode sequences set it.
+After a resume that lost the
 amplifier state the registers the driver set are written back, the
 power register last. With independent headphone playback the amplifier
 is only switched off when the last stream stops.
@@ -37,8 +40,8 @@ Assisted-by: Claude:claude-opus-5-5
 ---
  sound/hda/codecs/side-codecs/Kconfig      |  14 +
  sound/hda/codecs/side-codecs/Makefile     |   2 +
- sound/hda/codecs/side-codecs/rt1316_hda.c | 939 ++++++++++++++++++++++
- 3 files changed, 955 insertions(+)
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 948 ++++++++++++++++++++++
+ 3 files changed, 964 insertions(+)
  create mode 100644 sound/hda/codecs/side-codecs/rt1316_hda.c
 
 diff --git a/sound/hda/codecs/side-codecs/Kconfig b/sound/hda/codecs/side-codecs/Kconfig
@@ -88,10 +91,10 @@ index 245e84f..36b060a 100644
  obj-$(CONFIG_SND_HDA_SCODEC_TAS2781_SPI) += snd-hda-scodec-tas2781-spi.o
 diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
 new file mode 100644
-index 0000000..5752446
+index 0000000..8aa2cba
 --- /dev/null
 +++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
-@@ -0,0 +1,939 @@
+@@ -0,0 +1,948 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +//
 +// RT1316 smart amplifier behind the I2C master of a Realtek HD-audio codec
@@ -876,8 +879,17 @@ index 0000000..5752446
 +	rt1316_load_tuning(amp);
 +
 +	scoped_guard(mutex, &amp->lock) {
-+		if (init_replay && rt1316_replay_init(amp) == 0)
++		if (init_replay && rt1316_replay_init(amp) == 0) {
 +			dev_info(dev, "INIT sequence replayed\n");
++		} else {
++			/*
++			 * Firmware leaves 0xc091 bit 4 clear, which holds the
++			 * V/I sense output at zero; both mode sequences set it.
++			 */
++			rt1316_run_event(amp, amp->advance ?
++					      RT1316_EV_ADVANCE_MODE :
++					      RT1316_EV_BASIC_MODE);
++		}
 +		/*
 +		 * Firmware leaves the amplifier on, but an earlier driver may
 +		 * not have: start from what the chip reports.
