@@ -295,7 +295,7 @@ fn from_script_synthetic() {
         ),
         (Event::PLAY, vec![rec(OpKind::Write, 1, 1)]),
         (
-            Event::R0_LIMITS,
+            Event::AMP_EXTRAINFO,
             vec![rec(OpKind::R0Limits, 0x3719_3719, 0)],
         ),
     ]);

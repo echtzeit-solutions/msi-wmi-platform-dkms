@@ -108,11 +108,13 @@ fn table(out: &mut String, input: &Input<'_>, section: &Section) -> Result<()> {
                 writeln!(body, "\t{{ ALC_RT_AMP_WRITE, {reg:#x}, {val:#x} }},")?;
             }
             Op {
-                kind: OpKind::PagedWrite,
+                kind: OpKind::IndirectWrite,
                 reg,
                 val,
             } => {
-                writeln!(body, "\t{{ ALC_RT_AMP_PAGED_WRITE, {reg:#x}, {val:#x} }},")?;
+                // Op 2: index register 0x6a, then value register 0x6c.
+                writeln!(body, "\t{{ ALC_RT_AMP_WRITE, 0x6a, {reg:#x} }},")?;
+                writeln!(body, "\t{{ ALC_RT_AMP_WRITE, 0x6c, {val:#x} }},")?;
             }
             Op {
                 kind: OpKind::DelayMs,
@@ -191,7 +193,7 @@ mod tests {
                 vec![
                     rec(op(OpKind::Write, 0xc001, 0x14), 0),
                     rec(op(OpKind::DelayMs, 10, 0), 0),
-                    rec(op(OpKind::PagedWrite, 0x12, 0x34), 0),
+                    rec(op(OpKind::IndirectWrite, 0x12, 0x34), 0),
                 ],
             )],
         )
@@ -211,7 +213,8 @@ mod tests {
         let expect = "static const struct alc_rt_amp_op alc_rt1316_1462131e_init[] = {\n\
 \t{ ALC_RT_AMP_WRITE, 0xc001, 0x14 },\n\
 \t{ ALC_RT_AMP_DELAY_MS, 10, 0 },\n\
-\t{ ALC_RT_AMP_PAGED_WRITE, 0x12, 0x34 },\n\
+\t{ ALC_RT_AMP_WRITE, 0x6a, 0x12 },\n\
+\t{ ALC_RT_AMP_WRITE, 0x6c, 0x34 },\n\
 \t{}\n\
 };\n";
         assert!(out.contains(expect), "{out}");

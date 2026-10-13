@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+rtk-regs = { path = "../rtk-regs" }
 
 [dev-dependencies]
 rtaiodat = { path = "../rtaiodat" }

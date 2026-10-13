@@ -251,6 +251,7 @@ name = "rtkampi"
 version = "0.1.0"
 dependencies = [
  "rtaiodat",
+ "rtk-regs",
  "serde",
  "serde_json",
  "thiserror",

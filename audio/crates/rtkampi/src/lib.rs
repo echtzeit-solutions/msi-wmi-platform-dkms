@@ -35,6 +35,7 @@
 
 use std::fmt;
 
+use rtk_regs::Sources;
 use serde::Serialize;
 
 const HEADER_LEN: usize = 0xc;
@@ -85,6 +86,10 @@ impl Format {
 }
 
 /// A driver event that selects a section (`Event(0)` is `INIT`, ...).
+///
+/// The id is the Windows driver's smart-amp command (`sac`): two name tables in RTKVHD64.sys
+/// (`e`-prefixed and plain) give every value, so all names here are vendor strings. See
+/// [`Event::sources`] for the evidence per event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Event(pub u32);
 
@@ -107,12 +112,29 @@ impl Event {
     pub const R0_CAL_PRE_A: Self = Self(0xf);
     pub const PROTECTION_ON: Self = Self(0x10);
     pub const PROTECTION_OFF: Self = Self(0x11);
+    /// `SACmdCount`: one past the last command; never in a DAT.
+    pub const SA_CMD_COUNT: Self = Self(0x12);
+    /// `SACmdINVALID`.
+    pub const SA_CMD_INVALID: Self = Self(0x13);
     pub const BASIC_MODE: Self = Self(0x1000);
-    /// Name inferred, not confirmed.
     pub const ADVANCE_MODE: Self = Self(0x1001);
-    /// Name inferred, not confirmed.
-    pub const R0_LIMITS: Self = Self(0x1002);
+    /// `eAMP_EXTRAINFO`: carries the op-0x80 R0 limits record, read outside the interpreter.
+    pub const AMP_EXTRAINFO: Self = Self(0x1002);
+    /// Mode events the driver picks at 88.2/96 kHz and 176.4/192 kHz (when hi-res modes are on).
+    pub const BASIC_MODE_96K: Self = Self(0x1003);
+    pub const ADVANCE_MODE_96K: Self = Self(0x1004);
+    pub const BASIC_MODE_192K: Self = Self(0x1005);
+    pub const ADVANCE_MODE_192K: Self = Self(0x1006);
+    pub const BASIC_MODE_TYPE1: Self = Self(0x1010);
+    pub const ADVANCE_MODE_TYPE1: Self = Self(0x1011);
     pub const BASIC_MODE_TYPE2: Self = Self(0x1012);
+    pub const ADVANCE_MODE_TYPE2: Self = Self(0x1013);
+    pub const BASIC_MODE_TYPE3: Self = Self(0x1014);
+    pub const ADVANCE_MODE_TYPE3: Self = Self(0x1015);
+    pub const ROTATE_MODE_0: Self = Self(0x1020);
+    pub const ROTATE_MODE_90: Self = Self(0x1021);
+    pub const ROTATE_MODE_180: Self = Self(0x1022);
+    pub const ROTATE_MODE_270: Self = Self(0x1023);
     pub const AMP_GLOBAL_INFO: Self = Self(0x1100);
 
     /// The single source of event names.
@@ -135,12 +157,46 @@ impl Event {
         (Self::R0_CAL_PRE_A, "R0_CAL_PRE_A"),
         (Self::PROTECTION_ON, "PROTECTION_ON"),
         (Self::PROTECTION_OFF, "PROTECTION_OFF"),
+        (Self::SA_CMD_COUNT, "SA_CMD_COUNT"),
+        (Self::SA_CMD_INVALID, "SA_CMD_INVALID"),
         (Self::BASIC_MODE, "BASIC_MODE"),
         (Self::ADVANCE_MODE, "ADVANCE_MODE"),
-        (Self::R0_LIMITS, "R0_LIMITS"),
+        (Self::AMP_EXTRAINFO, "AMP_EXTRAINFO"),
+        (Self::BASIC_MODE_96K, "BASIC_MODE_96K"),
+        (Self::ADVANCE_MODE_96K, "ADVANCE_MODE_96K"),
+        (Self::BASIC_MODE_192K, "BASIC_MODE_192K"),
+        (Self::ADVANCE_MODE_192K, "ADVANCE_MODE_192K"),
+        (Self::BASIC_MODE_TYPE1, "BASIC_MODE_TYPE1"),
+        (Self::ADVANCE_MODE_TYPE1, "ADVANCE_MODE_TYPE1"),
         (Self::BASIC_MODE_TYPE2, "BASIC_MODE_TYPE2"),
+        (Self::ADVANCE_MODE_TYPE2, "ADVANCE_MODE_TYPE2"),
+        (Self::BASIC_MODE_TYPE3, "BASIC_MODE_TYPE3"),
+        (Self::ADVANCE_MODE_TYPE3, "ADVANCE_MODE_TYPE3"),
+        (Self::ROTATE_MODE_0, "ROTATE_MODE_0"),
+        (Self::ROTATE_MODE_90, "ROTATE_MODE_90"),
+        (Self::ROTATE_MODE_180, "ROTATE_MODE_180"),
+        (Self::ROTATE_MODE_270, "ROTATE_MODE_270"),
         (Self::AMP_GLOBAL_INFO, "AMP_GLOBAL_INFO"),
     ];
+
+    /// Evidence for this event's name and use. Every listed name is a vendor debug string next
+    /// to its value in decompiled code; events that occur in the vendor tuning data or were
+    /// seen executing in a Windows trace say so.
+    #[must_use]
+    pub const fn sources(&self) -> Sources {
+        let mut s = if self.name().is_some() {
+            Sources::DEBUG_STRING.with(Sources::DECOMPILED)
+        } else {
+            Sources::NONE
+        };
+        if matches!(self.0, 0 | 3 | 4 | 0xd | 0xe | 0x10 | 0x11 | 0x1000..=0x1002) {
+            s = s.with(Sources::VENDOR_DATA);
+        }
+        if matches!(self.0, 0 | 3 | 4 | 0x10 | 0x1001) {
+            s = s.with(Sources::WIN_TRACE);
+        }
+        s
+    }
 
     /// Symbolic name of a known event.
     #[must_use]
@@ -175,30 +231,45 @@ impl fmt::Display for Event {
 }
 
 /// What an operation does (the record's op code, decoded per [`Format`]).
+///
+/// Semantics come from the Windows interpreter (`ExecRtkScript`, RTKVHD64.sys 6.0.9334.1). The
+/// R0 ops (`Read`, `R0Calibrate`, `WriteIfR0`, `T0Check`, `ReadOcp`) only act for amp types
+/// 0x1011 and 0x1308; RT1316 scripts use `Write` and `DelayMs` only. A newer DAT (6.0.9782.1)
+/// adds ops 0x16, 0x18, 0x1a and 0x1b, which 9334 does not know: an unknown op ends the section
+/// there. They occur only in RT1318 R0-calibration scripts (per-channel R0 read/restore at 0xddc5 /
+/// 0xddb5, a 2-byte value from 0xdc49 written to 0xdb93 / 0xdd93), never in RT1316 ones. See [`OpKind::sources`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[non_exhaustive]
 pub enum OpKind {
     /// `reg = val`.
     Write,
-    /// Modern op 2: page register (0x6a) first, then the register. Exact semantics unconfirmed.
-    PagedWrite,
-    /// Legacy op 2: register 0x6a = `reg`, then register 0x6c = `val`.
+    /// Op 2 (both formats): register 0x6a = `reg`, then register 0x6c = `val`.
     IndirectWrite,
-    /// `reg` is the delay in ms (unit unconfirmed); `val` is kept raw.
+    /// `reg` is the delay in ms; `val` is ignored.
     DelayMs,
+    /// Op 4: only with section flag 0x100, repeats the previous record's write.
     WriteVar,
+    /// Op 5: as `WriteVar`, as an indirect write.
     WriteVarPaged,
-    /// Op 0xa / 0xb (carries the code).
+    /// Op 0xa / 0xb: read `reg` into the driver's R0 high (0xa) / low (0xb) word.
     Read(u8),
-    /// Op 0xc / 0xd (carries the code).
+    /// Op 0xc / 0xd: read `reg` into registry value `<prefix>_VBatteryVoltage` (0xc) /
+    /// `<prefix>_ClockDetect` (0xd).
     ReadLog(u8),
+    /// Op 0xf: read `reg` into registry value `<prefix>_#<val as %04x>`.
     ReadLogTagged,
+    /// Op 0xe: combine the R0 words, convert (`ohmX10 = 2^24 / R0 * 10`), check the
+    /// `AMP_EXTRAINFO` limits and store `RSA%x_R0_*` registry values.
     R0Calibrate,
+    /// Op 0x10: codec GPIO switch, index `val & 0xf`, on if `val & 0xf0 != 0`.
     CodecGpio,
-    /// Op 0x11 / 0x12 (carries the code).
+    /// Op 0x11 / 0x12: if an R0 is known, write its high (0x11) / low (0x12) word to `reg`.
     WriteIfR0(u8),
+    /// Op 0x13 (amp type 0x1011): write the stored `<prefix>_T0` x 4 to `reg` if T0 <= 100.
     T0Check,
+    /// Op 0x14: read `reg` into registry value `RSA_ICVer`.
     ReadIcVersion,
+    /// Op 0x15: read `reg` into `<prefix>_OCP_Value` (and `<prefix>_OCP` for type 0x1011).
     ReadOcp,
     /// Op 0x80: `reg` packs per-channel lower/upper limits (ohm x 10), one
     /// `(lower, upper)` byte pair per channel, channel 0 in the low bytes.
@@ -212,7 +283,7 @@ impl OpKind {
     const fn decode_modern(code: u8) -> Self {
         match code {
             1 => Self::Write,
-            2 => Self::PagedWrite,
+            2 => Self::IndirectWrite,
             3 => Self::DelayMs,
             4 => Self::WriteVar,
             5 => Self::WriteVarPaged,
@@ -250,12 +321,37 @@ impl OpKind {
         }
     }
 
+    /// Evidence for the op's semantics: string-anchored where the interpreter formats a registry
+    /// value name next to it, otherwise decompiled code; `Write`/`DelayMs` are also confirmed by
+    /// the Windows trace (every INIT write and delay matched).
+    #[must_use]
+    pub const fn sources(self) -> Sources {
+        match self {
+            Self::Write | Self::DelayMs => {
+                Sources::DECOMPILED.with(Sources::WIN_TRACE).with(Sources::VENDOR_DATA)
+            }
+            Self::ReadLog(_)
+            | Self::ReadLogTagged
+            | Self::R0Calibrate
+            | Self::T0Check
+            | Self::ReadIcVersion
+            | Self::ReadOcp => Sources::DEBUG_STRING.with(Sources::DECOMPILED),
+            Self::R0Limits => Sources::DECOMPILED.with(Sources::VENDOR_DATA),
+            Self::IndirectWrite
+            | Self::WriteVar
+            | Self::WriteVarPaged
+            | Self::Read(_)
+            | Self::CodecGpio
+            | Self::WriteIfR0(_) => Sources::DECOMPILED,
+            Self::Unknown(_) => Sources::NONE,
+        }
+    }
+
     /// Short mnemonic; kinds that carry a code print it after this in [`Op`]'s `Display`.
     #[must_use]
     pub const fn mnemonic(self) -> &'static str {
         match self {
             Self::Write => "W",
-            Self::PagedWrite => "WP",
             Self::IndirectWrite => "WI",
             Self::DelayMs => "DELAY",
             Self::WriteVar => "WV",
@@ -299,7 +395,6 @@ impl fmt::Display for Op {
         let (m, reg, val) = (self.kind.mnemonic(), self.reg, self.val);
         match self.kind {
             OpKind::Write
-            | OpKind::PagedWrite
             | OpKind::IndirectWrite
             | OpKind::WriteVar
             | OpKind::WriteVarPaged => write!(f, "{m} {reg:#x}={val:#x}"),
@@ -374,12 +469,11 @@ impl Section {
     /// Targets are [`Section::slave8`] if set, else all `script_slaves8`
     /// (see [`Script::slaves`]), each converted to 7-bit (`>> 1`).
     /// * `Write` becomes one [`BusOp::Write`] per target.
-    /// * `IndirectWrite` (legacy) becomes two writes per target: register
-    ///   `0x6a` = `reg`, then `0x6c` = `val`.
+    /// * `IndirectWrite` becomes two writes per target: register `0x6a` =
+    ///   `reg`, then `0x6c` = `val`.
     /// * `DelayMs` becomes a single [`BusOp::DelayMs`].
-    /// * Everything else, including every record with a non-zero `cond`
-    ///   and modern `PagedWrite` (semantics unconfirmed), becomes one
-    ///   [`BusOp::Unsupported`].
+    /// * Everything else, including every record with a non-zero `cond`,
+    ///   becomes one [`BusOp::Unsupported`].
     pub fn lower<'a>(&'a self, script_slaves8: &'a [u8]) -> impl Iterator<Item = BusOp> + 'a {
         let targets = self
             .slave8
@@ -871,7 +965,7 @@ mod tests {
         assert_eq!(init.records[0].op.ms(), None);
         assert_eq!(init.records[1].cond, 3);
         let r0 = s
-            .section(Event::R0_LIMITS)
+            .section(Event::AMP_EXTRAINFO)
             .unwrap_or_else(|| panic!("no R0"));
         assert_eq!(r0.slave8, Some(0x20));
         assert_eq!(r0.records[0].op, op(OpKind::R0Limits, 0x3719_3719, 0));
@@ -982,7 +1076,7 @@ mod tests {
         );
         assert_eq!(init.records[2].cond, 1);
         let r0 = s
-            .section(Event::R0_LIMITS)
+            .section(Event::AMP_EXTRAINFO)
             .unwrap_or_else(|| panic!("no R0"));
         assert_eq!((r0.tag, r0.flags, r0.slave8), (*b"C1R0", 1, None));
         assert_eq!(r0.records.len(), 2);
@@ -1065,7 +1159,7 @@ mod tests {
             rec(OpKind::Write, 0xc001, 0x14, 0),
             rec(OpKind::IndirectWrite, 0x5d, 0x95c2, 0),
             rec(OpKind::DelayMs, 10, 0, 0),
-            rec(OpKind::PagedWrite, 1, 2, 0),
+            rec(OpKind::ReadLog(0xc), 1, 2, 0),
             rec(OpKind::Write, 3, 4, 1),
             rec(OpKind::R0Limits, 0x3719_3719, 0, 0),
         ];
@@ -1206,5 +1300,17 @@ mod tests {
             json(serde_json::to_string(&w(0x10, 0xc001, 0x14))),
             r#"{"Write":{"slave7":16,"addr":49153,"data":20}}"#
         );
+    }
+
+    #[test]
+    fn event_names_and_sources() {
+        assert_eq!(Event(0x1002).name(), Some("AMP_EXTRAINFO"));
+        assert_eq!(Event::from_name("advance_mode_192k"), Some(Event(0x1006)));
+        assert_eq!(Event(0x1023).to_string(), "ROTATE_MODE_270");
+        let adv = Event::ADVANCE_MODE.sources();
+        assert!(adv.contains(Sources::DEBUG_STRING) && adv.contains(Sources::WIN_TRACE));
+        assert!(Event(0x4242).sources().is_empty());
+        assert!(OpKind::Write.sources().contains(Sources::WIN_TRACE));
+        assert!(!OpKind::CodecGpio.sources().upstreamable());
     }
 }
