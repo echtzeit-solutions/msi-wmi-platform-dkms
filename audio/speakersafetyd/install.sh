@@ -23,6 +23,8 @@ MAKEVARS=(PREFIX=/usr/local UNITDIR=/etc/systemd/system UDEVDIR=/etc/udev/rules.
           DBUSDIR=/etc/dbus-1/system.d SYSUSERSDIR=/etc/sysusers.d)
 PILOT=/etc/pipewire/pipewire.conf.d/ms16v5-spkprot-pilot.conf
 WPCONF=/etc/wireplumber/wireplumber.conf.d/ms16v5-spkprot.conf
+# SOF: the topology with the V/I capture pipeline (../sof)
+TPLG=/lib/firmware/updates/intel/sof-tplg/sof-hda-generic-2ch-altcap.tplg
 # replaced by speakersafetyctl calibrate
 OLD_CALIBRATE=/usr/local/bin/ms16v5-spkprot-calibrate
 
@@ -30,7 +32,7 @@ if (( uninstall )); then
     echo "==> Stopping speakersafetyd"
     systemctl stop speakersafetyd.service 2>/dev/null || true
     make -s -C "$SRC" uninstall "${MAKEVARS[@]}"
-    rm -f "$PILOT" "$WPCONF" "$OLD_CALIBRATE"
+    rm -f "$PILOT" "$WPCONF" "$TPLG" "$OLD_CALIBRATE"
     systemctl daemon-reload
     udevadm control --reload
     echo "Removed. Kept: the speakersafetyd user and /var/lib/speakersafetyd"
@@ -47,6 +49,7 @@ make -s -C "$SRC" install "${MAKEVARS[@]}"
 install -Dm0644 "$here/../pipewire/ms16v5-spkprot-pilot.conf" "$PILOT"
 # the daemon holds the V/I PCM: let PipeWire use the card anyway
 install -Dm0644 "$here/../wireplumber/ms16v5-spkprot.conf" "$WPCONF"
+install -Dm0644 "$here/../sof/sof-hda-generic-2ch-altcap.tplg" "$TPLG"
 rm -f "$OLD_CALIBRATE"
 
 echo "==> Service user, units, udev"
@@ -56,13 +59,16 @@ udevadm control --reload
 # dbus-daemon picks up the new policy on reload
 systemctl reload dbus.service 2>/dev/null || true
 
-if ls /dev/snd/pcmC*D2c >/dev/null 2>&1 && grep -qx 0x131e /sys/bus/pci/devices/0000:00:1f.3/subsystem_device; then
+# the V/I PCM: device 2 on legacy HDA, device 8 under SOF
+if grep -qx 0x131e /sys/bus/pci/devices/0000:00:1f.3/subsystem_device &&
+   { [ -e /proc/asound/PCH/pcm2c ] || [ -e /proc/asound/sofhdadsp/pcm8c ]; }; then
     echo "==> Starting speakersafetyd"
     systemctl restart speakersafetyd.service
     sleep 2
     systemctl --no-pager --lines=8 status speakersafetyd.service || true
 else
-    echo "No V/I sense PCM (pcmC*D2c): the RT1316 kernel modules are not loaded."
+    echo "No V/I sense PCM: the RT1316 kernel modules (under SOF also the altcap"
+    echo "topology, effective after a driver reload or reboot) are not active."
     echo "The daemon starts by itself (udev) once they are."
 fi
 
