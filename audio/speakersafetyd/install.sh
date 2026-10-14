@@ -3,16 +3,25 @@
 # the daemon and speakersafetyctl, its machine config, systemd unit, udev
 # trigger, D-Bus policy, polkit action and service user, and the PipeWire
 # pilot drop-ins. Needs the RT1316 kernel modules (../rt1316-dkms). Run with sudo:
-#   sudo ./install.sh [path to the speakersafetyd checkout]
+#   sudo ./install.sh [--no-pilot] [path to the speakersafetyd checkout]
 #   sudo ./install.sh --uninstall [path]
+# --no-pilot: no pilot sink; the daemon measures on program content and keeps
+# the volume unlocked without an estimate, like the Windows driver.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 user="${SUDO_USER:-$(id -un)}"
 uhome="$(getent passwd "$user" | cut -d: -f6)"
 
-uninstall=0
-[[ "${1:-}" == --uninstall ]] && { uninstall=1; shift; }
+uninstall=0 pilot=1
+while [[ "${1:-}" == --* ]]; do
+    case "$1" in
+    --uninstall) uninstall=1 ;;
+    --no-pilot) pilot=0 ;;
+    *) echo "unknown option $1" >&2; exit 1 ;;
+    esac
+    shift
+done
 SRC="$(cd "${1:-${SPEAKERSAFETYD_SRC:-$uhome/src-laptop/speakersafetyd}}" && pwd)"
 
 if [[ $EUID -ne 0 ]]; then echo "Run as root (sudo $0)"; exit 1; fi
@@ -23,6 +32,11 @@ MAKEVARS=(PREFIX=/usr/local UNITDIR=/etc/systemd/system UDEVDIR=/etc/udev/rules.
           DBUSDIR=/etc/dbus-1/system.d SYSUSERSDIR=/etc/sysusers.d)
 PILOT=/etc/pipewire/pipewire.conf.d/ms16v5-spkprot-pilot.conf
 WPCONF=/etc/wireplumber/wireplumber.conf.d/ms16v5-spkprot.conf
+WPPILOT=/etc/wireplumber/wireplumber.conf.d/ms16v5-spkprot-pilot.conf
+# daemon options read by the unit
+DEFAULTS=/etc/default/speakersafetyd
+# default sink and speaker volume policy (WirePlumber searches XDG_DATA_DIRS)
+WPSCRIPT=/usr/local/share/wireplumber/scripts/ms16v5-spkprot.lua
 # SOF: the topology with the V/I capture pipeline (../sof)
 TPLG=/lib/firmware/updates/intel/sof-tplg/sof-hda-generic-2ch-altcap.tplg
 # replaced by speakersafetyctl calibrate
@@ -32,7 +46,7 @@ if (( uninstall )); then
     echo "==> Stopping speakersafetyd"
     systemctl stop speakersafetyd.service 2>/dev/null || true
     make -s -C "$SRC" uninstall "${MAKEVARS[@]}"
-    rm -f "$PILOT" "$WPCONF" "$TPLG" "$OLD_CALIBRATE"
+    rm -f "$PILOT" "$WPCONF" "$WPPILOT" "$WPSCRIPT" "$TPLG" "$DEFAULTS" "$OLD_CALIBRATE"
     systemctl daemon-reload
     udevadm control --reload
     echo "Removed. Kept: the speakersafetyd user and /var/lib/speakersafetyd"
@@ -46,9 +60,17 @@ sudo -u "$user" -H bash -lc "cd '$SRC' && cargo build --release"
 
 echo "==> Installing"
 make -s -C "$SRC" install "${MAKEVARS[@]}"
-install -Dm0644 "$here/../pipewire/ms16v5-spkprot-pilot.conf" "$PILOT"
 # the daemon holds the V/I PCM: let PipeWire use the card anyway
 install -Dm0644 "$here/../wireplumber/ms16v5-spkprot.conf" "$WPCONF"
+if (( pilot )); then
+    install -Dm0644 "$here/../pipewire/ms16v5-spkprot-pilot.conf" "$PILOT"
+    install -Dm0644 "$here/../wireplumber/ms16v5-spkprot-pilot.conf" "$WPPILOT"
+    install -Dm0644 "$here/../wireplumber/ms16v5-spkprot.lua" "$WPSCRIPT"
+    rm -f "$DEFAULTS"
+else
+    rm -f "$PILOT" "$WPPILOT" "$WPSCRIPT"
+    echo "SPEAKERSAFETYD_ARGS=--no-pilot" > "$DEFAULTS"
+fi
 install -Dm0644 "$here/../sof/sof-hda-generic-2ch-altcap.tplg" "$TPLG"
 rm -f "$OLD_CALIBRATE"
 
@@ -72,12 +94,14 @@ else
     echo "The daemon starts by itself (udev) once they are."
 fi
 
-cat <<EOT
-
-Next, as $user:
-  systemctl --user restart pipewire wireplumber   # loads the pilot sink and the busy-card fix
-  wpctl status                                    # "Speakers (protection pilot)" should be the default
-  # keep the hardware sink at 100 % so the pilot level is fixed; use the pilot sink's volume
-  speakersafetyctl calibrate                      # once, speakers cold, nothing playing
-  speakersafetyctl                                # status
-EOT
+echo
+echo "Next, as $user:"
+echo "  systemctl --user restart pipewire wireplumber   # loads the PipeWire/WirePlumber drop-ins"
+if (( pilot )); then
+    echo "  wpctl status            # \"Speakers (protection pilot)\" is the default (ms16v5-spkprot.lua)"
+    echo "  # the raw speaker sink is held at 100 %: use the pilot sink's volume"
+else
+    echo "  # no pilot: the daemon measures on program content (Windows behaviour)"
+fi
+echo "  speakersafetyctl calibrate   # once, speakers cold, nothing playing"
+echo "  speakersafetyctl             # status"
