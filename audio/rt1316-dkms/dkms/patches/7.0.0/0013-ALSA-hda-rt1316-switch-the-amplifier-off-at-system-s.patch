@@ -1,0 +1,45 @@
+From e84df6bc3d166cd87ca2f40894c0a842b542a45e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 15:58:32 +0200
+Subject: [PATCH 13/13] ALSA: hda: rt1316: switch the amplifier off at system
+ suspend
+
+The amplifier is switched off by the playback hook at stream cleanup.
+A stream that is open over suspend is only suspended, not cleaned up,
+so the amplifier stayed powered through s2idle. Stop the playing state
+and switch it off in the suspend callback; the stream is prepared again
+after resume, which switches the amplifier back on, and the resume
+state check sees the power register off as expected.
+
+Tested on the MS-16V5 under SOF: a stream playing across a 25 s s2idle
+continues after resume, with no state-loss report.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
+index b1ff361e944e..7376aadbc6cc 100644
+--- a/sound/hda/codecs/side-codecs/rt1316_hda.c
++++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
+@@ -1109,6 +1109,16 @@ static int rt1316_hda_suspend(struct device *dev)
+ {
+ 	struct rt1316_hda *amp = dev_get_drvdata(dev);
+ 
++	guard(mutex)(&amp->lock);
++	/*
++	 * A stream open over suspend is only suspended, not cleaned up, so the
++	 * playback hook does not switch the amplifier off: do it here. The
++	 * stream is prepared again after resume, which switches it back on.
++	 */
++	if (amp->bound) {
++		rt1316_set_playing(amp, false);
++		rt1316_set_power(amp, false);
++	}
+ 	regcache_cache_only(amp->regmap, true);
+ 	return 0;
+ }
+-- 
+2.53.0
+

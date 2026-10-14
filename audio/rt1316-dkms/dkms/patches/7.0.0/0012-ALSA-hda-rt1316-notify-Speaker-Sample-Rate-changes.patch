@@ -1,0 +1,60 @@
+From 28f709619011799cfcf49248185505e83b2de858 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 15:58:32 +0200
+Subject: [PATCH 12/13] ALSA: hda: rt1316: notify Speaker Sample Rate changes
+
+"Speaker Sample Rate" tells a speaker protection daemon whether the
+speakers are playing, but changed without a notification, so the daemon
+had to keep reading it. Notify it when playback starts and stops: the
+daemon can then close its V/I sense capture while idle (letting the
+codec, the controller and the DSP power down) and sleep on control
+events until playback starts again.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
+index 7d4ed51ed8ca..b1ff361e944e 100644
+--- a/sound/hda/codecs/side-codecs/rt1316_hda.c
++++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
+@@ -183,6 +183,7 @@ struct rt1316_hda {
+ 	ktime_t remain, deadline;
+ 	struct delayed_work relock_work;
+ 	struct snd_kcontrol *unlock_kc;
++	struct snd_kcontrol *rate_kc;
+ 	/* dB scale of the volume controls: 0.375 dB/code, 0 dB = Advance */
+ 	unsigned int vol_tlv[4];
+ };
+@@ -474,6 +475,10 @@ static void rt1316_set_playing(struct rt1316_hda *amp, bool playing)
+ 		rt1316_timer_start(amp);
+ 	else
+ 		rt1316_timer_pause(amp);
++	/* "Speaker Sample Rate" changed: a protection daemon can sleep on it */
++	if (amp->rate_kc)
++		snd_ctl_notify(amp->codec->card, SNDRV_CTL_EVENT_MASK_VALUE,
++			       &amp->rate_kc->id);
+ }
+ 
+ static void rt1316_hda_playback_hook(struct device *dev, int action)
+@@ -857,6 +862,7 @@ static void rt1316_remove_controls(struct rt1316_hda *amp)
+ 		amp->ctls[i] = NULL;
+ 	}
+ 	amp->unlock_kc = NULL;
++	amp->rate_kc = NULL;
+ }
+ 
+ static struct snd_kcontrol *rt1316_add_control(struct rt1316_hda *amp, int slot,
+@@ -909,6 +915,8 @@ static int rt1316_create_controls(struct rt1316_hda *amp)
+ 			return PTR_ERR(kc);
+ 		if (rt1316_interlock_ctls[j].info == rt1316_unlock_info)
+ 			amp->unlock_kc = kc;
++		else if (rt1316_interlock_ctls[j].info == rt1316_rate_info)
++			amp->rate_kc = kc;
+ 	}
+ 	return 0;
+ }
+-- 
+2.53.0
+

@@ -27,6 +27,10 @@ the patch series from `dkms/patches/7.0.0/` against Ubuntu's `linux-source-7.0.0
    HDA link, BE ID 9.
 11. `ASoC: SOF: pci: use the Alt Analog capture topology on MS-16V5`: selects
    `sof-hda-generic-2ch-altcap.tplg` (`../sof`), PCM 8 `HDA Alt Analog`.
+12. `ALSA: hda: rt1316: notify Speaker Sample Rate changes`: lets the protection daemon
+   sleep while idle instead of polling.
+13. `ALSA: hda: rt1316: switch the amplifier off at system suspend`: a stream open over
+   suspend left the amplifier powered through s2idle.
 
 The series is maintained as commits on the `audio-rt1316` branch of
 `~/src-laptop/linux-audio` (a worktree of the mainline clone) and exported with
