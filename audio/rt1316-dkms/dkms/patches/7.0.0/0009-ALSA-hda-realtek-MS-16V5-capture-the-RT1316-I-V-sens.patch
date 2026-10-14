@@ -1,0 +1,100 @@
+From 2ae167f89cf2b6e377a1b3d74106ec41289b2055 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 06:52:39 +0200
+Subject: [PATCH 9/9] ALSA: hda/realtek: MS-16V5: capture the RT1316 I/V sense
+ data
+
+The RT1316 sends its voltage and current sense data back over I2S into
+pin 0x18 of the ALC274, which reaches only ADC 0x07 through selector
+0x24. Firmware leaves the pin unused, so the generic parser keeps ADC
+0x07 out of its capture paths and the data has no PCM.
+
+Append ADC 0x07 after parsing so that the generic code creates its
+second capture PCM ("ALC274 Alt Analog", device 2), and route pin 0x18
+-> 0x24 -> ADC 0x07 at 0 dB in the capture hook at every PREPARE. The
+samples carry slot tags in bits 9:8 and must reach userspace bit-exact,
+so the ADC gets no mixer control. Device 0 (headset mic on ADC 0x08) is
+unchanged.
+
+Tool-generated content: the change and this changelog were written by an
+AI coding assistant (Claude Code). Tested on an MSI Stealth GS66 12UHS:
+arecord on hw:0,2 (S32_LE, 2 ch, 48 kHz) during playback gives the
+tagged I/V stream; |Z| at 1 kHz from it is L 5.3 / R 4.9 ohm, and a
+stepped sweep gives |Z| 4.3-4.6 ohm at 17.6 Hz, matching the speaker
+resistance the Windows driver calibrates. No new mixer controls; capture
+on device 0 still works. W=1 build, checkpatch --strict.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/hda/codecs/realtek/alc269.c | 48 +++++++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
+index beb9713..6f2df85 100644
+--- a/sound/hda/codecs/realtek/alc269.c
++++ b/sound/hda/codecs/realtek/alc269.c
+@@ -3325,6 +3325,52 @@ static void yoga7_14arb7_fixup_i2c(struct hda_codec *cdc,
+ 	comp_generic_fixup(cdc, action, "i2c", "INT8866", "-%s:00", 1);
+ }
+ 
++/*
++ * The RT1316's I/V sense data comes back over I2S into pin 0x18, which only
++ * reaches ADC 0x07 through selector 0x24. Firmware leaves the pin unused, so
++ * the parser keeps ADC 0x07 out of its capture paths; append it afterwards
++ * to get a second capture PCM ("Alt Analog", device 2) for a speaker
++ * protection daemon. The samples carry slot tags in bits 9:8 and must reach
++ * userspace bit-exact: the ADC amp stays at 0 dB and has no mixer control.
++ */
++#define ALC274_VI_PIN		0x18
++#define ALC274_VI_SEL		0x24
++#define ALC274_VI_SEL_IDX	2
++#define ALC274_VI_ADC		0x07
++
++static void alc274_msi_vi_capture_hook(struct hda_pcm_stream *hinfo,
++				       struct hda_codec *codec,
++				       struct snd_pcm_substream *substream,
++				       int action)
++{
++	if (hinfo->nid != ALC274_VI_ADC || action != HDA_GEN_PCM_ACT_PREPARE)
++		return;
++	/* set at every prepare: the codec may have been reset meanwhile */
++	snd_hda_set_pin_ctl_cache(codec, ALC274_VI_PIN, PIN_IN);
++	snd_hda_codec_write(codec, ALC274_VI_SEL, 0, AC_VERB_SET_CONNECT_SEL,
++			    ALC274_VI_SEL_IDX);
++	snd_hda_codec_amp_stereo(codec, ALC274_VI_ADC, HDA_INPUT, 0, 0xff,
++				 query_amp_caps(codec, ALC274_VI_ADC, HDA_INPUT) &
++				 AC_AMPCAP_OFFSET);
++}
++
++static void alc274_msi_add_vi_capture(struct hda_codec *codec)
++{
++	struct alc_spec *spec = codec->spec;
++
++	if (spec->gen.dyn_adc_switch || spec->gen.auto_mic ||
++	    spec->gen.num_adc_nids != 1 ||
++	    spec->gen.adc_nids[0] == ALC274_VI_ADC) {
++		codec_warn(codec, "RT1316 V/I capture not added\n");
++		return;
++	}
++	if (WARN_ON(spec->gen.pcm_capture_hook))
++		return;
++	spec->gen.adc_nids[1] = ALC274_VI_ADC;
++	spec->gen.num_adc_nids = 2;
++	spec->gen.pcm_capture_hook = alc274_msi_vi_capture_hook;
++}
++
+ /* RT1316 at 7-bit 0x10 behind the codec I2C master, no ACPI node */
+ static void alc274_fixup_msi_rt1316(struct hda_codec *cdc,
+ 				    const struct hda_fixup *fix, int action)
+@@ -3333,6 +3379,8 @@ static void alc274_fixup_msi_rt1316(struct hda_codec *cdc,
+ 
+ 	comp_generic_fixup(cdc, action, "snd_hda_codec_realtek_lib", "rt1316",
+ 			   ".%s.%d", 1);
++	if (action == HDA_FIXUP_ACT_PROBE)
++		alc274_msi_add_vi_capture(cdc);
+ 	if (action != HDA_FIXUP_ACT_PRE_PROBE)
+ 		return;
+ 	ret = realtek_i2c_bridge_add_amp(cdc, "rt1316", 0, 0x10);
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
 From d4f71bdc3d3a493f94d8c46cffd9361fe3b0cf3c Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
 Date: Tue, 13 Oct 2026 22:51:56 +0200
-Subject: [PATCH 6/7] ALSA: hda: rt1316: add a speaker safety interlock
+Subject: [PATCH 6/9] ALSA: hda: rt1316: add a speaker safety interlock
 
 Without speaker protection the amplifier must stay at the level the
 vendor uses for unprotected operation: Windows selects the Advance gain

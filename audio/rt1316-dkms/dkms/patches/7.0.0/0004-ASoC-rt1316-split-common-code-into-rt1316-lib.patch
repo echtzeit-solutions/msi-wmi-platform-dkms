@@ -1,7 +1,7 @@
 From b5f85fb39c42deab58410a065d9cb96b45d29e75 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Florian=20H=C3=A4nel?= <heeen.de@gmail.com>
 Date: Sun, 11 Oct 2026 19:09:59 +0200
-Subject: [PATCH 4/7] ASoC: rt1316: split common code into rt1316-lib
+Subject: [PATCH 4/9] ASoC: rt1316: split common code into rt1316-lib
 
 An HDA side-codec driver for the RT1316 amplifier reached through an I2C
 bridge in a Realtek HDA codec is planned, for example for the MSI Stealth

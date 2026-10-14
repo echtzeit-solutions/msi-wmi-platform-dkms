@@ -1,0 +1,191 @@
+From dab24455fa8161c0a51254080a73f5b1f5ef1042 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 06:52:39 +0200
+Subject: [PATCH 8/9] ALSA: hda: rt1316: add a silence detection switch
+
+With silence detection on (as firmware and the vendor INIT leave it), the
+RT1316 keeps its output muted after digital silence until content of
+roughly 70 Hz or more arrives: a low tone on its own never reaches the
+speaker. A speaker protection daemon that measures the voice coil
+resistance with a low-frequency pilot needs it off, as the vendor's
+Windows driver turns it off around its R0 calibration.
+
+Add "RT1316 Silence Detect Switch". Turning it off takes two writes:
+0xc093 bit 7 clear and 0xcf02 bit 4 set; the first alone changes
+nothing. Both registers carry status bits, so the driver keeps the state
+and writes the pair after a full INIT and after a state loss instead of
+restoring them from the cache; 0xcf02 becomes volatile. The registers are
+named SIL_DET and SIL_DET2 now.
+
+Tool-generated content: the change and this changelog were written by an
+AI coding assistant (Claude Code). Tested on an MSI Stealth GS66 12UHS:
+with the switch off a stepped sweep that starts from digital silence
+reaches the speakers from 17.6 Hz up (voltage sense flat within 0.3 dB);
+with it on, tones below ~62 Hz after silence stay muted (-20 to -45 dB)
+until a higher tone arrives. After switching back on, the mute re-arms
+only after a pause (seconds to tens of seconds). W=1 build, checkpatch
+--strict.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 69 +++++++++++++++++++++--
+ 1 file changed, 64 insertions(+), 5 deletions(-)
+
+diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
+index e8df708..7d4ed51 100644
+--- a/sound/hda/codecs/side-codecs/rt1316_hda.c
++++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
+@@ -87,8 +87,9 @@
+ #define RT1316_IV_TX_SENSE_EN		BIT(4)
+ #define RT1316_IV_TX_I_SLOT0		FIELD_PREP_CONST(GENMASK(3, 2), 0)
+ #define RT1316_IV_TX_V_SLOT0		FIELD_PREP_CONST(GENMASK(1, 0), 1)
+-#define RT1316_SIG_STATUS	0xc093
+-#define RT1316_SIG_SIL_DET_EN		BIT(7)
++/* silence detection: off takes SIL_DET_EN clear and SIL_DET2_OFF set */
++#define RT1316_SIL_DET		0xc093
++#define RT1316_SIL_DET_EN		BIT(7)
+ #define RT1316_PWR		0xc09c
+ #define RT1316_PWR_STATUS	0xc09d
+ #define RT1316_PWR_STATUS_VENDOR	BIT(7)
+@@ -118,6 +119,12 @@
+ #define RT1316_PROT_C617	0xc617
+ #define RT1316_ANA_C730		0xc730
+ /* bit 7 drops the I2S input, bit 6 changes the rate, bit 5 is standby */
++/*
++ * second half of silence detection: with RT1316_SIL_DET_EN clear and this set,
++ * a low tone after digital silence reaches the speaker; bit 7 reads as signal
++ */
++#define RT1316_SIL_DET2		0xcf02
++#define RT1316_SIL_DET2_OFF		BIT(4)
+ #define RT1316_D101		0xd101
+ #define RT1316_MAX_REG		0xd103
+ #define RT1316_NUM_REGS		(RT1316_MAX_REG + 1)
+@@ -155,12 +162,14 @@ struct rt1316_hda {
+ 	bool playing;
+ 	bool powered;
+ 	bool advance;
++	/* silence detection, on as firmware and the vendor INIT leave it */
++	bool sil_det;
+ 	/* registers written by this driver, restored after a state loss */
+ 	DECLARE_BITMAP(written, RT1316_NUM_REGS);
+ 	/* playback streams between OPEN and CLOSE */
+ 	unsigned int streams;
+ 	/* rt1316_ctls[], the mode and the interlock controls */
+-	struct snd_kcontrol *ctls[9];
++	struct snd_kcontrol *ctls[10];
+ 
+ 	/* requested per-speaker gain codes; applied as min(vol, cap) */
+ 	u8 vol[2];
+@@ -200,7 +209,8 @@ static bool rt1316_hda_readable(struct device *dev, unsigned int reg)
+ static bool rt1316_hda_volatile(struct device *dev, unsigned int reg)
+ {
+ 	/* the power register does not read back what was written */
+-	return reg == RT1316_PWR || rt1316_volatile_register(dev, reg);
++	return reg == RT1316_PWR || reg == RT1316_SIL_DET2 ||
++	       rt1316_volatile_register(dev, reg);
+ }
+ 
+ static const struct regmap_config rt1316_hda_regmap = {
+@@ -263,7 +273,7 @@ static const struct reg_sequence rt1316_init_seq[] = {
+ 	{ RT1316_SENSE_CFG_L, RT1316_SENSE_CFG_I_NORMAL },
+ 	{ RT1316_SENSE_CFG_R, RT1316_SENSE_CFG_I_NORMAL },
+ 	{ RT1316_D101, 0x00 },
+-	{ RT1316_SIG_STATUS, RT1316_SIG_SIL_DET_EN },
++	{ RT1316_SIL_DET, RT1316_SIL_DET_EN },
+ 	{ RT1316_DAI_CTRL1, RT1316_DAI_CTRL1_TX_FMT | RT1316_DAI_CTRL1_VENDOR |
+ 			    RT1316_DAI_CTRL1_TX_I_EN | RT1316_DAI_CTRL1_TX_V_EN },
+ 	{ RT1316_IV_TX_CTRL, RT1316_IV_TX_SENSE_EN | RT1316_IV_TX_I_SLOT0 |
+@@ -332,6 +342,23 @@ static int rt1316_apply_gain(struct rt1316_hda *amp)
+ 	return 0;
+ }
+ 
++/*
++ * Silence detection keeps the output muted after digital silence until content
++ * of roughly 70 Hz or more arrives, so a lone low-frequency pilot never reaches
++ * the speaker. The vendor driver turns it off around an R0 calibration; both
++ * registers are needed. They hold status bits, so they are written as a pair
++ * from amp->sil_det rather than restored from the cache.
++ */
++static int rt1316_apply_sil_det(struct rt1316_hda *amp)
++{
++	int err;
++
++	err = regmap_write(amp->regmap, RT1316_SIL_DET,
++			   amp->sil_det ? RT1316_SIL_DET_EN : 0);
++	return err ?: regmap_write(amp->regmap, RT1316_SIL_DET2,
++				   amp->sil_det ? 0 : RT1316_SIL_DET2_OFF);
++}
++
+ /*
+  * The vendor INIT writes RESET first. Its effect is unknown and it does not
+  * read back, so it is written around the cache and not restored.
+@@ -346,6 +373,9 @@ static int rt1316_full_init(struct rt1316_hda *amp)
+ 	if (err)
+ 		return err;
+ 	err = rt1316_write_seq(amp, rt1316_init_seq, ARRAY_SIZE(rt1316_init_seq));
++	if (err)
++		return err;
++	err = rt1316_apply_sil_det(amp);
+ 	if (err)
+ 		return err;
+ 	/* INIT leaves the gain registers at chip defaults (0xff) */
+@@ -713,6 +743,29 @@ static int rt1316_ramp_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *u
+ 	return err ? err : changed;
+ }
+ 
++static int rt1316_sil_det_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++
++	guard(mutex)(&amp->lock);
++	uv->value.integer.value[0] = amp->sil_det;
++	return 0;
++}
++
++static int rt1316_sil_det_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++	bool on = uv->value.integer.value[0];
++	int err;
++
++	guard(mutex)(&amp->lock);
++	if (amp->sil_det == on)
++		return 0;
++	amp->sil_det = on;
++	err = rt1316_apply_sil_det(amp);
++	return err ? err : 1;
++}
++
+ /* private_value: left shift | right shift << 8; bits are "disable" (inverted) */
+ static int rt1316_sense_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
+ {
+@@ -790,6 +843,8 @@ static const struct snd_kcontrol_new rt1316_ctls[] = {
+ 		   rt1316_sense_get, rt1316_sense_put, 2 | 0 << 8),
+ 	RT1316_CTL("RT1316 Vsense Switch", snd_ctl_boolean_stereo_info,
+ 		   rt1316_sense_get, rt1316_sense_put, 3 | 1 << 8),
++	RT1316_CTL("RT1316 Silence Detect Switch", snd_ctl_boolean_mono_info,
++		   rt1316_sil_det_get, rt1316_sil_det_put, 0),
+ };
+ 
+ static void rt1316_remove_controls(struct rt1316_hda *amp)
+@@ -976,6 +1031,7 @@ static int rt1316_hda_probe(struct auxiliary_device *auxdev,
+ 	amp->addr7 = pdata->addr7;
+ 	amp->index = auxdev->id;
+ 	amp->gating = power_gating;
++	amp->sil_det = true;
+ 	err = devm_mutex_init(dev, &amp->lock);
+ 	if (err)
+ 		return err;
+@@ -1120,6 +1176,9 @@ static int rt1316_restore(struct rt1316_hda *amp)
+ 		if (err && !ret)
+ 			ret = err;
+ 	}
++	err = rt1316_apply_sil_det(amp);
++	if (err && !ret)
++		ret = err;
+ 	regcache_drop_region(amp->regmap, 0, RT1316_MAX_REG);
+ 	return ret;
+ }
+-- 
+2.53.0
+

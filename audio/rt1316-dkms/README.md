@@ -18,6 +18,10 @@ the patch series from `dkms/patches/7.0.0/` against Ubuntu's `linux-source-7.0.0
    speakersafetyd contract.
 7. `ALSA: hda/realtek: MSI Stealth GS66 12UHS: drive the RT1316 amplifier`: the
    quirk (`model=alc274-msi-rt1316` for other machines).
+8. `ALSA: hda: rt1316: add a silence detection switch`: lets a protection daemon turn
+   off the amp's silence detection, which otherwise mutes a low-frequency pilot.
+9. `ALSA: hda/realtek: MS-16V5: capture the RT1316 I/V sense data`: the V/I sense
+   stream as its own capture PCM, `ALC274 Alt Analog` (device 2).
 
 Five modules land in `/updates/dkms`: `snd-hda-codec-realtek-lib`,
 `snd-hda-codec-alc269`, `snd-soc-rt1316-lib`, `snd-hda-scodec-rt1316` and
@@ -53,6 +57,12 @@ sudo ./install-dkms.sh remove
   zero; see `../VI-SENSE.md` §10.
 - `full_init=1` runs the vendor's complete INIT (39 writes) on probe and after a state
   loss.
+- `RT1316 Silence Detect Switch` (default on, as firmware leaves it). With it on, the amp
+  keeps its output muted after digital silence until content of roughly 70 Hz or more
+  arrives, so a low tone alone (e.g. a 17.6 Hz R0 pilot) never reaches the speaker; music
+  is not affected. Off takes two registers (`0xc093` bit 7 clear, `0xcf02` bit 4 set).
+- V/I sense capture on device 2 (`arecord -D hw:<card>,2 -f S32_LE -r 48000 -c 2`):
+  2-channel frames alternating (I left, I right), (V left, V right), slot tags in bits 9:8.
 - Writes the register cache back if the amplifier lost its state over suspend.
 - Register access for debugging: `/sys/kernel/debug/regmap/*rt1316*`.
 
