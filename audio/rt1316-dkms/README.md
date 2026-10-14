@@ -22,12 +22,25 @@ the patch series from `dkms/patches/7.0.0/` against Ubuntu's `linux-source-7.0.0
    off the amp's silence detection, which otherwise mutes a low-frequency pilot.
 9. `ALSA: hda/realtek: MS-16V5: capture the RT1316 I/V sense data`: the V/I sense
    stream as its own capture PCM, `ALC274 Alt Analog` (device 2).
+10. `ASoC: Intel: skl_hda_dsp_generic: add the HDA Alt Analog link for MS-16V5`: the
+   same stream under SOF (which the stock kernels select on this machine), as a third
+   HDA link, BE ID 9.
+11. `ASoC: SOF: pci: use the Alt Analog capture topology on MS-16V5`: selects
+   `sof-hda-generic-2ch-altcap.tplg` (`../sof`), PCM 8 `HDA Alt Analog`.
 
-Five modules land in `/updates/dkms`: `snd-hda-codec-realtek-lib`,
-`snd-hda-codec-alc269`, `snd-soc-rt1316-lib`, `snd-hda-scodec-rt1316` and
-`snd-soc-hdac-hda`. The rebuilt realtek lib and hdac_hda keep the exported
-symbol CRCs of the distribution kernel, so the in-tree `alc*` and SOF modules
-still load against them.
+The series is maintained as commits on the `audio-rt1316` branch of
+`~/src-laptop/linux-audio` (a worktree of the mainline clone) and exported with
+`git format-patch`; patch 0007 differs between 7.0 and 7.3 (its table entries).
+
+Eight modules land in `/updates/dkms`: `snd-hda-codec-realtek-lib`,
+`snd-hda-codec-alc269`, `snd-soc-rt1316-lib`, `snd-hda-scodec-rt1316`,
+`snd-soc-hdac-hda`, `snd-soc-intel-sof-board-helpers`, `snd-soc-skl_hda_dsp` and
+`snd-sof-pci`. The rebuilt realtek lib and hdac_hda keep the exported symbol CRCs
+of the distribution kernel, so the in-tree `alc*` and SOF modules still load
+against them. The rebuilt SOF board helpers do not: `struct sof_card_private`
+gains a field, so other Intel SOF machine drivers would fail their symbol
+version checks against them. That is fine on the MS-16V5, whose only machine
+driver (`skl_hda_dsp_generic`) is rebuilt with them.
 
 ```sh
 sudo apt install linux-source-7.0.0 dkms

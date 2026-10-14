@@ -1,0 +1,211 @@
+From 203fe5a6de911e2708d0f197e2466c52b9c619fe Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 11:55:16 +0200
+Subject: [PATCH 10/11] ASoC: Intel: skl_hda_dsp_generic: add the HDA Alt
+ Analog link for MS-16V5
+
+The HDA codec can expose a third, "Alt Analog" stream. hdac_hda already
+registers an "Alt Analog Codec DAI" for it, SOF an "Alt Analog CPU DAI",
+and the board helpers route codec2_in/codec2_out to it, but no machine
+driver creates the BE link, so the stream cannot be used under SOF.
+
+On the MSI Stealth GS66 12UHS (MS-16V5) the ALC274's alternate analog
+capture carries the V/I sense data of the RT1316 speaker amplifier,
+which a speaker protection daemon needs. Add an SOF_LINK_HDA_ALT link
+type that creates an "Alt Analog Playback and Capture" BE link, and
+enable it in skl_hda_dsp_generic through a DMI quirk for this machine,
+with BE ID 9 after the existing links so their IDs do not change. The
+topology has to provide the matching DAI and pipeline.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/soc/intel/boards/skl_hda_dsp_generic.c | 32 +++++++++++++++--
+ sound/soc/intel/boards/sof_board_helpers.c   | 37 ++++++++++++++++++++
+ sound/soc/intel/boards/sof_board_helpers.h   |  3 ++
+ 3 files changed, 70 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/intel/boards/skl_hda_dsp_generic.c b/sound/soc/intel/boards/skl_hda_dsp_generic.c
+index 519218385fdf..9b22c1999ee3 100644
+--- a/sound/soc/intel/boards/skl_hda_dsp_generic.c
++++ b/sound/soc/intel/boards/skl_hda_dsp_generic.c
+@@ -5,6 +5,7 @@
+  * Machine Driver for SKL+ platforms with DSP and iDisp, HDA Codecs
+  */
+ 
++#include <linux/dmi.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <sound/core.h>
+@@ -53,13 +54,14 @@ static void skl_set_hda_codec_autosuspend_delay(struct snd_soc_card *card)
+ #define DMIC01_BE_ID		6
+ #define DMIC16K_BE_ID		7
+ #define BT_OFFLOAD_BE_ID	8
++#define HDA_ALT_BE_ID		9
+ 
+ #define HDA_LINK_ORDER	SOF_LINK_ORDER(SOF_LINK_IDISP_HDMI,  \
+ 				       SOF_LINK_HDA,        \
+ 				       SOF_LINK_DMIC01,     \
+ 				       SOF_LINK_DMIC16K,    \
+ 				       SOF_LINK_BT_OFFLOAD, \
+-				       SOF_LINK_NONE,       \
++				       SOF_LINK_HDA_ALT,    \
+ 				       SOF_LINK_NONE)
+ 
+ #define HDA_LINK_IDS	SOF_LINK_ORDER(IDISP_HDMI_BE_ID,  \
+@@ -67,15 +69,38 @@ static void skl_set_hda_codec_autosuspend_delay(struct snd_soc_card *card)
+ 				       DMIC01_BE_ID,     \
+ 				       DMIC16K_BE_ID,    \
+ 				       BT_OFFLOAD_BE_ID, \
+-				       0,                \
++				       HDA_ALT_BE_ID,    \
+ 				       0)
+ 
++/* Board quirks for this driver: the LSB 8 bits of the common board quirks */
++#define SKL_HDA_ALT_ANALOG	BIT(0)
++
++static const struct dmi_system_id skl_hda_quirk_table[] = {
++	{
++		/*
++		 * MSI Stealth GS66 12UHS: the codec's alternate analog capture
++		 * carries the V/I sense data of the RT1316 speaker amplifier.
++		 */
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Micro-Star International Co., Ltd."),
++			DMI_MATCH(DMI_BOARD_NAME, "MS-16V5"),
++		},
++		.driver_data = (void *)SKL_HDA_ALT_ANALOG,
++	},
++	{}
++};
++
+ static unsigned long
+ skl_hda_get_board_quirk(struct snd_soc_acpi_mach_params *mach_params)
+ {
++	const struct dmi_system_id *dmi_id;
+ 	unsigned long board_quirk = 0;
+ 	int ssp_bt;
+ 
++	dmi_id = dmi_first_match(skl_hda_quirk_table);
++	if (dmi_id)
++		board_quirk |= (unsigned long)dmi_id->driver_data;
++
+ 	if (hweight_long(mach_params->bt_link_mask) == 1) {
+ 		ssp_bt = fls(mach_params->bt_link_mask) - 1;
+ 		board_quirk |= SOF_SSP_PORT_BT_OFFLOAD(ssp_bt) |
+@@ -125,6 +150,9 @@ static int skl_hda_audio_probe(struct platform_device *pdev)
+ 	if (HDA_EXT_CODEC(mach->mach_params.codec_mask))
+ 		ctx->hda_codec_present = true;
+ 
++	if (board_quirk & SKL_HDA_ALT_ANALOG)
++		ctx->hda_alt_present = true;
++
+ 	if (mach->mach_params.codec_mask & IDISP_CODEC_MASK)
+ 		ctx->hdmi.idisp_codec = true;
+ 
+diff --git a/sound/soc/intel/boards/sof_board_helpers.c b/sound/soc/intel/boards/sof_board_helpers.c
+index f741a1e142be..632009622e84 100644
+--- a/sound/soc/intel/boards/sof_board_helpers.c
++++ b/sound/soc/intel/boards/sof_board_helpers.c
+@@ -142,6 +142,7 @@ enum sof_dmic_be_type {
+ enum sof_hda_be_type {
+ 	SOF_HDA_ANALOG,
+ 	SOF_HDA_DIGITAL,
++	SOF_HDA_ALT_ANALOG,
+ };
+ 
+ /* DEFAULT_LINK_ORDER: the order used in sof_rt5682 */
+@@ -170,6 +171,11 @@ SND_SOC_DAILINK_DEF(hda_digital_cpus,
+ SND_SOC_DAILINK_DEF(hda_digital_codecs,
+ 		    DAILINK_COMP_ARRAY(COMP_CODEC("ehdaudio0D0", "Digital Codec DAI")));
+ 
++SND_SOC_DAILINK_DEF(hda_alt_analog_cpus,
++		    DAILINK_COMP_ARRAY(COMP_CPU("Alt Analog CPU DAI")));
++SND_SOC_DAILINK_DEF(hda_alt_analog_codecs,
++		    DAILINK_COMP_ARRAY(COMP_CODEC("ehdaudio0D0", "Alt Analog Codec DAI")));
++
+ static struct snd_soc_dai_link_component platform_component[] = {
+ 	{
+ 		/* name might be overridden during probe */
+@@ -480,6 +486,19 @@ static int set_hda_codec_link(struct device *dev, struct snd_soc_dai_link *link,
+ 		link->codecs = hda_digital_codecs;
+ 		link->num_codecs = ARRAY_SIZE(hda_digital_codecs);
+ 		break;
++	case SOF_HDA_ALT_ANALOG:
++		dev_dbg(dev, "link %d: hda alt analog\n", be_id);
++
++		link->name = "Alt Analog Playback and Capture";
++
++		/* cpus */
++		link->cpus = hda_alt_analog_cpus;
++		link->num_cpus = ARRAY_SIZE(hda_alt_analog_cpus);
++
++		/* codecs */
++		link->codecs = hda_alt_analog_codecs;
++		link->num_codecs = ARRAY_SIZE(hda_alt_analog_codecs);
++		break;
+ 	default:
+ 		dev_err(dev, "invalid be type %d\n", be_type);
+ 		return -EINVAL;
+@@ -530,6 +549,9 @@ static int calculate_num_links(struct sof_card_private *ctx)
+ 	if (ctx->hda_codec_present)
+ 		num_links += 2;
+ 
++	if (ctx->hda_codec_present && ctx->hda_alt_present)
++		num_links++;
++
+ 	return num_links;
+ }
+ 
+@@ -711,6 +733,21 @@ int sof_intel_board_set_dai_link(struct device *dev, struct snd_soc_card *card,
+ 				return ret;
+ 			}
+ 
++			idx++;
++			break;
++		case SOF_LINK_HDA_ALT:
++			/* HDA external codec, alternate analog stream */
++			if (!ctx->hda_codec_present || !ctx->hda_alt_present)
++				continue;
++
++			ret = set_hda_codec_link(dev, &links[idx], be_id,
++						 SOF_HDA_ALT_ANALOG);
++			if (ret) {
++				dev_err(dev, "fail to set hda alt analog link, ret %d\n",
++					ret);
++				return ret;
++			}
++
+ 			idx++;
+ 			break;
+ 		case SOF_LINK_NONE:
+diff --git a/sound/soc/intel/boards/sof_board_helpers.h b/sound/soc/intel/boards/sof_board_helpers.h
+index 33a9601b770c..9aac78f5b5e1 100644
+--- a/sound/soc/intel/boards/sof_board_helpers.h
++++ b/sound/soc/intel/boards/sof_board_helpers.h
+@@ -58,6 +58,7 @@ enum {
+ 	SOF_LINK_BT_OFFLOAD,
+ 	SOF_LINK_HDMI_IN,
+ 	SOF_LINK_HDA,
++	SOF_LINK_HDA_ALT,
+ };
+ 
+ #define SOF_LINK_ORDER_MASK	(0xF)
+@@ -123,6 +124,7 @@ struct sof_rt5682_private {
+  * @ssp_mask_hdmi_in: ssp port mask of HDMI-IN BE link
+  * @bt_offload_present: true to create BT offload BE link
+  * @hda_codec_present: true to create HDA codec BE links
++ * @hda_alt_present: true to also create the HDA Alt Analog BE link
+  * @codec_link: pointer to headset codec dai link
+  * @amp_link: pointer to speaker amplifier dai link
+  * @link_order_overwrite: custom DAI link order
+@@ -147,6 +149,7 @@ struct sof_card_private {
+ 
+ 	bool bt_offload_present;
+ 	bool hda_codec_present;
++	bool hda_alt_present;
+ 
+ 	struct snd_soc_dai_link *codec_link;
+ 	struct snd_soc_dai_link *amp_link;
+-- 
+2.53.0
+

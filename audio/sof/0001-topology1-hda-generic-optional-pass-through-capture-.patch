@@ -1,0 +1,87 @@
+From dad6923081578bd72924ad1ea6382ea6d971b7cb Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 12:07:44 +0200
+Subject: [PATCH] topology1: hda-generic: optional pass-through capture on the
+ Alt Analog link
+
+With HDA_ALT_CAPTURE defined, add a pass-through capture pipeline (12)
+on PCM 8 "HDA Alt Analog", fed by DAI HDA7 on the "Alt Analog Playback
+and Capture" link (BE ID 9), and route codec2_in to it instead of the
+HDA3 placeholder. No volume or processing, so the samples arrive
+unchanged: on the MSI Stealth GS66 12UHS (MS-16V5) this stream carries
+the V/I sense data of the RT1316 amplifier with slot tags in the low
+bits. Without the define the topologies are unchanged (the stock
+sof-hda-generic-2ch with DEEP_BUFFER still builds byte-identical).
+
+Assisted-by: Claude:claude-opus-5-5
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01L4xmwLA7s8KX2J4SnzvfhK
+---
+ tools/topology/topology1/sof-hda-generic.m4 | 29 +++++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/tools/topology/topology1/sof-hda-generic.m4 b/tools/topology/topology1/sof-hda-generic.m4
+index 485ef52..edd01ca 100644
+--- a/tools/topology/topology1/sof-hda-generic.m4
++++ b/tools/topology/topology1/sof-hda-generic.m4
+@@ -130,6 +130,24 @@ DAI_ADD(sof/pipe-dai-capture.m4,
+ 	PIPELINE_SINK_2, 2, s32le,
+ 	1000, 0, 0, SCHEDULE_TIME_DOMAIN_TIMER)
+ 
++ifdef(`HDA_ALT_CAPTURE',
++`
++# Pass-through capture pipeline 12 on PCM 8, 2 channels of s32le, from the
++# alternate analog capture of the HDA codec (HDA_ALT_CAPTURE), e.g. the V/I sense
++# data of a smart amplifier behind the codec. No processing, so the samples
++# (and any tags in their low bits) arrive unchanged.
++PIPELINE_PCM_ADD(sof/pipe-passthrough-capture.m4,
++	12, 8, 2, s32le,
++	1000, 0, 0,
++	48000, 48000, 48000)
++
++# capture DAI is HDA Alt Analog using 2 periods
++DAI_ADD(sof/pipe-dai-capture.m4,
++	12, HDA, 7, Alt Analog Playback and Capture,
++	PIPELINE_SINK_12, 2, s32le,
++	1000, 0, 0, SCHEDULE_TIME_DOMAIN_TIMER)
++')
++
+ # playback DAI is iDisp1 using 2 periods
+ # Dai buffers use s32le format, 1000us deadline with priority 0 on core 0
+ DAI_ADD(sof/pipe-dai-playback.m4,
+@@ -166,6 +184,7 @@ ifdef(`DEEP_BUFFER',
+ }
+ 
+ PCM_DUPLEX_ADD(HDA Analog, 0, PIPELINE_PCM_30, PIPELINE_PCM_2)
++ifdef(`HDA_ALT_CAPTURE', `PCM_CAPTURE_ADD(HDA Alt Analog, 8, PIPELINE_PCM_12)')
+ ifdef(`DEEP_BUFFER',
+ `
+ PCM_PLAYBACK_ADD(HDA Analog Deep Buffer, 31, PIPELINE_PCM_31)
+@@ -184,6 +203,10 @@ DAI_CONFIG(HDA, 0, 4, Analog Playback and Capture,
+ 	HDA_CONFIG(HDA_CONFIG_DATA(HDA, 0, 48000, 2)))
+ 
+ # 3 HDMI/DP outputs (ID: 3,4,5)
++ifdef(`HDA_ALT_CAPTURE',
++`DAI_CONFIG(HDA, 7, 9, Alt Analog Playback and Capture,
++	HDA_CONFIG(HDA_CONFIG_DATA(HDA, 7, 48000, 2)))')
++
+ DAI_CONFIG(HDA, 4, 1, iDisp1,
+ 	HDA_CONFIG(HDA_CONFIG_DATA(HDA, 4, 48000, 2)))
+ DAI_CONFIG(HDA, 5, 2, iDisp2,
+@@ -197,9 +220,11 @@ VIRTUAL_DAPM_ROUTE_IN(codec1_in, HDA, 3, IN, 2)
+ VIRTUAL_DAPM_ROUTE_OUT(codec0_out, HDA, 0, OUT, 3)
+ VIRTUAL_DAPM_ROUTE_OUT(codec1_out, HDA, 2, OUT, 4)
+ 
+-# codec2 is not supported in dai links but it exists
++ifdef(`HDA_ALT_CAPTURE',
++`VIRTUAL_DAPM_ROUTE_IN(codec2_in, HDA, 7, IN, 5)',
++`# codec2 is not supported in dai links but it exists
+ # in dapm routes, so hack this one to HDA1
+-VIRTUAL_DAPM_ROUTE_IN(codec2_in, HDA, 3, IN, 5)
++VIRTUAL_DAPM_ROUTE_IN(codec2_in, HDA, 3, IN, 5)')
+ VIRTUAL_DAPM_ROUTE_OUT(codec2_out, HDA, 2, OUT, 6)
+ 
+ VIRTUAL_DAPM_ROUTE_OUT(iDisp1_out, HDA, 4, OUT, 7)
+-- 
+2.53.0
+

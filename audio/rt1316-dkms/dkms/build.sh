@@ -29,7 +29,13 @@ tar -xjf "$tar" -C build --strip-components=1 \
 	"$src/sound/soc/codecs/rt1316-sdw.c" \
 	"$src/sound/soc/codecs/rt1316-sdw.h" \
 	"$src/sound/soc/codecs/Kconfig" \
-	"$src/sound/soc/codecs/Makefile"
+	"$src/sound/soc/codecs/Makefile" \
+	"$src/sound/soc/intel/boards" \
+	"$src/sound/soc/sof/sof-pci-dev.c"
+# headers for the SOF machine driver and PCI glue (with --wildcards, *
+# also matches /, so this takes sof/intel/*.h too)
+tar -xjf "$tar" -C build --strip-components=1 --wildcards "$src/sound/soc/sof/*.h" \
+	"$src/sound/soc/intel/common/*.h"
 for p in patches/"$base"/*.patch; do
 	patch -d build -p1 --no-backup-if-mismatch < "$p"
 done

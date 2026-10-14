@@ -1,9 +1,11 @@
-# Minimal Kbuild for the five modules; the upstream Makefiles depend on new
+# Minimal Kbuild for the eight modules; the upstream Makefiles depend on new
 # CONFIG symbols that the distribution kernel's autoconf does not have.
 ccflags-y += -I$(src)/include -I$(src)/sound/hda/common
 
 obj-m += snd-hda-codec-realtek-lib.o snd-hda-codec-alc269.o
 obj-m += snd-soc-rt1316-lib.o snd-hda-scodec-rt1316.o snd-soc-hdac-hda.o
+# SOF: the HDA Alt Analog link and the MS-16V5 topology (V/I sense capture)
+obj-m += snd-soc-intel-sof-board-helpers.o snd-soc-skl_hda_dsp.o snd-sof-pci.o
 
 snd-hda-codec-realtek-lib-y := sound/hda/codecs/realtek/realtek.o \
 			       sound/hda/codecs/realtek/realtek_i2c_bridge.o
@@ -11,3 +13,6 @@ snd-hda-codec-alc269-y := sound/hda/codecs/realtek/alc269.o
 snd-soc-rt1316-lib-y := sound/soc/codecs/rt1316-lib.o
 snd-hda-scodec-rt1316-y := sound/hda/codecs/side-codecs/rt1316_hda.o
 snd-soc-hdac-hda-y := sound/soc/codecs/hdac_hda.o
+snd-soc-intel-sof-board-helpers-y := sound/soc/intel/boards/sof_board_helpers.o
+snd-soc-skl_hda_dsp-y := sound/soc/intel/boards/skl_hda_dsp_generic.o
+snd-sof-pci-y := sound/soc/sof/sof-pci-dev.o

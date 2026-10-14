@@ -1,0 +1,43 @@
+From c3638fc6471dc04cedb6e60222192fcb51ef1b11 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 11:55:16 +0200
+Subject: [PATCH 11/11] ASoC: SOF: pci: use the Alt Analog capture topology on
+ MS-16V5
+
+The MSI Stealth GS66 12UHS needs the HDA generic topology plus a
+pass-through capture pipeline on the HDA Alt Analog link, where its
+RT1316 amplifier's V/I sense data arrives: no volume or processing, so
+the samples and the slot tags in their low bits arrive unchanged. Select
+sof-hda-generic-2ch-altcap.tplg for it by DMI.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/soc/sof/sof-pci-dev.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/sound/soc/sof/sof-pci-dev.c b/sound/soc/sof/sof-pci-dev.c
+index c50249aadea9..fd789d025b12 100644
+--- a/sound/soc/sof/sof-pci-dev.c
++++ b/sound/soc/sof/sof-pci-dev.c
+@@ -109,6 +109,18 @@ static const struct dmi_system_id sof_tplg_table[] = {
+ 		},
+ 		.driver_data = "sof-adl-max98357a-rt5682.tplg",
+ 	},
++	{
++		/*
++		 * MSI Stealth GS66 12UHS: HDA generic plus a pass-through capture
++		 * of the codec's alternate analog stream (RT1316 V/I sense)
++		 */
++		.callback = sof_tplg_cb,
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Micro-Star International Co., Ltd."),
++			DMI_MATCH(DMI_BOARD_NAME, "MS-16V5"),
++		},
++		.driver_data = "sof-hda-generic-2ch-altcap.tplg",
++	},
+ 	{}
+ };
+ 
+-- 
+2.53.0
+
