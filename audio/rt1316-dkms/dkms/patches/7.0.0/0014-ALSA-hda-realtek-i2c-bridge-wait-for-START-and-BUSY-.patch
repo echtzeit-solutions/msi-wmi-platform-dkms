@@ -1,0 +1,52 @@
+From 6e69773ea396fa0d3663c19de173881619487782 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 16:03:42 +0200
+Subject: [PATCH] ALSA: hda/realtek: i2c bridge: wait for START and BUSY to
+ clear
+
+The bridge transaction poll waited only for BUSY to clear. Right after
+GO the codec can still show START with BUSY not yet raised, so a poll
+landing there would treat the transfer as done and read stale data.
+Done is START and BUSY both clear; firmware leaves both clear between
+transactions, so the same condition serves before a transaction.
+
+Defensive: no stale read has been observed, and the Windows driver
+polls BUSY only. The userspace tool got the same fix.
+
+Tested on the MS-16V5 (SOF): the chip ID check, a full regmap dump of
+1980 registers (equal to an earlier dump apart from the silence detect
+bytes the daemon changed) and playback with V/I sense all work.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sound/hda/codecs/realtek/realtek_i2c_bridge.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/sound/hda/codecs/realtek/realtek_i2c_bridge.c b/sound/hda/codecs/realtek/realtek_i2c_bridge.c
+index fe13bd2e25e9..98f285d8a1c6 100644
+--- a/sound/hda/codecs/realtek/realtek_i2c_bridge.c
++++ b/sound/hda/codecs/realtek/realtek_i2c_bridge.c
+@@ -163,12 +163,19 @@ static int bridge_write_coefs(struct hda_codec *codec,
+ 	return 0;
+ }
+ 
++/*
++ * Done means START and BUSY both clear: right after GO the codec may still
++ * show START with BUSY not yet raised, and a poll that only looks at BUSY
++ * would then read stale data. Firmware leaves both clear between
++ * transactions, so the same condition serves before a transaction.
++ */
+ static int bridge_wait_idle(const struct realtek_i2c_bridge *bridge)
+ {
+ 	int ctrl, err;
+ 
+ 	err = read_poll_timeout(bridge_read_coef, ctrl,
+-				ctrl < 0 || !(ctrl & BRIDGE_CTRL_BUSY),
++				ctrl < 0 ||
++				!(ctrl & (BRIDGE_CTRL_BUSY | bridge->layout->start)),
+ 				BRIDGE_POLL_US, BRIDGE_TIMEOUT_US, false,
+ 				bridge->codec, bridge->layout->ctrl);
+ 	if (err)
+-- 
+2.53.0
+

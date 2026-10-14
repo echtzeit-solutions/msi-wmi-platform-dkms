@@ -31,6 +31,8 @@ the patch series from `dkms/patches/7.0.0/` against Ubuntu's `linux-source-7.0.0
    sleep while idle instead of polling.
 13. `ALSA: hda: rt1316: switch the amplifier off at system suspend`: a stream open over
    suspend left the amplifier powered through s2idle.
+14. `ALSA: hda/realtek: i2c bridge: wait for START and BUSY to clear`: the bridge poll
+   checked BUSY alone, so a transfer could be read back before it had started.
 
 The series is maintained as commits on the `audio-rt1316` branch of
 `~/src-laptop/linux-audio` (a worktree of the mainline clone) and exported with
