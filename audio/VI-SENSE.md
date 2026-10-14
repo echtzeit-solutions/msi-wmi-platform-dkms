@@ -617,9 +617,9 @@ vs 0.113 Ω) and gives L 4.684 / R 4.449 Ω; one frame later fits clearly worse 
 4.43 / 4.21 Ω). So Linux R0 = **L 4.61-4.68, R 4.38-4.45 Ω, +1.5 to +3 % vs Windows**. Settling
 the timing (a delay estimate from the motional phase, or the APO's `SEP_MapFeedbackChannels`
 rotation handling) would narrow it. The APO's
-17.578 Hz band is not usable here: the playback path cuts below ~250 Hz (a −35 dBFS 17.6 Hz pilot
-gave V of ~3 counts vs ~200 expected), so on Linux R0 comes from the model fit, or as a cheaper
-running estimate from Re{Z} at 250-500 Hz (4.7-5.0 Ω, inflated by the motional term).
+17.578 Hz band looked unusable here (a −35 dBFS 17.6 Hz pilot gave V of ~3 counts vs ~200
+expected), but that was a silence gate, not a filter, see §10.4: low frequencies pass once the
+chain is awake.
 
 Tools (scratch, `~/.cache/claude-scratch/linux-msi-ms16v5/`): `vi_exp2.py` (capture + redirect),
 `vi_demux.py` (per-window V, I, |Z| at one frequency), `vi_sweep2.py` + `vi_fit.py` (sweep and
@@ -630,3 +630,41 @@ fit), `ampr.py`/`ampw.py` (amp registers over the bridge), `sweep2_s32.wav`.
 `snd-hda-scodec-rt1316` must leave `c091 = 0x11`: run the current mode event (BASIC_MODE or
 ADVANCE_MODE, both write it) at probe and after state loss, not only when `init_replay=1` or when
 the mode control changes.
+
+### 10.4 No low cut: a silence gate (2026-10-14)
+
+Stepped tones (0.6 s, 30 ms fades) through PipeWire and with `aplay -D hw:0,0` (PipeWire stopped),
+V/I recorded from `hw:0,2`, 10 s of digital silence before the first tone. In **ascending** order
+(17.6 Hz first) everything below ~62 Hz looked cut: −16..−21 dB at 60 Hz, −44..−49 dB at 50 Hz,
+flat from 70 Hz. That looked like a steep high-pass and was the same at 44.1/48/96 kHz, per
+speaker, at −30 and −12 dBFS, with the vendor INIT, and with the speaker on DAC 0x02 as on
+Windows. It is not a filter:
+
+- **Descending order** (1 kHz first, then down to 17.6 Hz, same file format and level): flat
+  within 1 dB down to 17.6 Hz, |Z| 4.4-5.0 Ω at every step.
+- The Windows calibration tone (`bass60.wav`, 40 Hz at −10.5 dBFS from the start of the stream)
+  arrives at full level (V 0.0108 V, |Z(40 Hz)| L 4.70 / R 4.51 Ω).
+
+So after a stretch of digital silence the chain sits in a silent state that a low-frequency tone
+alone does not end, while ≥70 Hz at −30 dBFS does; once awake it stays awake through low tones
+(the 60 ms of fades between steps do not re-arm it). The earlier 17.6 Hz pilot test started from
+silence, hence its −36 dB. Music is not affected. It is the RT1316 silence detection, confirmed by toggling it: `c093` = 0x00 alone
+changes nothing (ascending sweep still gated), `c093` = 0x00 plus `cf02` = 0x10, the pair the
+Windows driver writes (`RtkAmp_SetSilenceDetect`) around R0 calibration, makes the ascending sweep
+from silence flat from 17.6 Hz to 1 kHz (within 0.7 dB, |Z| 4.1-4.8 Ω). Restored to 0x80 / 0x00
+afterwards. So silence detection keeps the output muted after silence until content of roughly
+70 Hz or more arrives; a pure low pilot never opens it. An R0 measurement on Linux must turn it
+off as Windows does; the driver exposes it as `RT1316 Silence Detect Switch` (kernel patch 0008).
+With the switch off, |Z| at 17.6 Hz reads L 4.59 / R 4.31 Ω, against Windows' calibrated R0 of
+4.54 / 4.33 Ω. After switching it back on, the mute did not re-arm for a sweep started 2 s later
+but did after a 20 s pause. The DC drift
+of the sense path after power-up (τ ≈ 0.35 s, identical in V and I) is real and separate.
+
+Windows' estimator replayed on the Linux capture of `bass60.wav`: at its decompiled 17.578 Hz band
+R = 3.27 ± 0.90 / 2.74 ± 0.87 Ω (per 52.5 ms update); with the band at 35.16 Hz (twice f0, as if the
+estimator were initialised for 12 kHz and fed 24 kHz) 4.48 ± 0.69 / 4.38 ± 0.50 Ω, within ~1 % of
+Windows' 4.54 / 4.33 Ω; at 40 Hz 4.65 ± 0.19 / 4.50 ± 0.08 Ω. Static analysis of the live APO
+(regmap/static/APO-DCR-RATE.md) says Windows configures the estimator for 24 kHz and feeds it
+24 kHz, so its band is at 17.578 Hz (decimate flag always 0); the 35 Hz match above is not
+explained by a rate mismatch. Data: scratch
+`lowcut/`.

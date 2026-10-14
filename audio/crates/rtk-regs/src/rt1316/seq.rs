@@ -30,7 +30,8 @@ pub mod reg {
     pub const CTRL_C052: u32 = 0xc052;
     pub const CTRL_C053: u32 = 0xc053;
     pub const CTRL_C054: u32 = 0xc054;
-    pub const SIG_STATUS: u32 = 0xc093;
+    pub const SIL_DET: u32 = 0xc093;
+    pub const SIL_DET2: u32 = 0xcf02;
     pub const MUTE_C0A2: u32 = 0xc0a2;
     pub const SENSE_CFG_L: u32 = 0xc602;
     pub const SENSE_CFG_R: u32 = 0xc603;
@@ -102,8 +103,11 @@ pub mod iv_tx_slot {
     pub const V_SLOT0: u8 = 1;
 }
 
-/// `SIG_STATUS` bit 7: silence detection enable (cleared during R0 calibration).
+/// `SIL_DET` bit 7: silence detection enable. Disabling silence detection takes both
+/// writes of [`SILENCE_DETECT_OFF`]; with it on, a low tone after silence stays muted.
 pub const SIL_DET_EN: u8 = 1 << 7;
+/// `SIL_DET2` bit 4: set (with `SIL_DET_EN` clear) to turn silence detection off.
+pub const SIL_DET2_OFF: u8 = 1 << 4;
 pub const PWR_STATUS_VENDOR: u8 = 1 << 7;
 pub const MUTE_C0A2_VENDOR: u8 = 1 << 0;
 /// `SENSE_CFG_L/R` bits 2:0 = 7: normal I sense.
@@ -171,7 +175,7 @@ pub static INIT: &[Write] = &[
     (reg::SENSE_CFG_L, SENSE_CFG_I_NORMAL),
     (reg::SENSE_CFG_R, SENSE_CFG_I_NORMAL),
     (reg::D101, 0x00),
-    (reg::SIG_STATUS, SIL_DET_EN),
+    (reg::SIL_DET, SIL_DET_EN),
     (addr::DAI_CTRL1, DAI_CTRL1_TX),
     (addr::IV_TX_CTRL, IV_TX_CTRL_TX),
     (reg::PROT_C614, 0x20),
@@ -195,6 +199,11 @@ pub static POWER_OFF: &[Write] = &[(addr::PWR_CTRL, super::pwr::OFF)];
 /// `PROTECTION_ON`; the vendor `PROTECTION_OFF` writes the same bytes.
 pub static PROTECTION: &[Write] =
     &[(addr::CLK_EN2, clk_en2::VENDOR | clk_en2::PROT), (addr::PROT_EN, PROT_EN_ON)];
+
+/// Silence detection off and on again, as the vendor driver's `RtkAmp_SetSilenceDetect` does
+/// around an R0 calibration (measured: both writes are needed).
+pub static SILENCE_DETECT_OFF: &[Write] = &[(reg::SIL_DET, 0x00), (reg::SIL_DET2, SIL_DET2_OFF)];
+pub static SILENCE_DETECT_ON: &[Write] = &[(reg::SIL_DET, SIL_DET_EN), (reg::SIL_DET2, 0x00)];
 
 /// `BASIC_MODE`: sense transmit setup and the Basic gain.
 pub static BASIC_MODE: &[Write] = &[

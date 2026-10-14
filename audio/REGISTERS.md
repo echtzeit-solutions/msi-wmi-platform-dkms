@@ -90,7 +90,7 @@ R → right, with no crosstalk.
 | `c091` | b1:0 = V transmit slot select (1 = slots 0/1), b3:2 = I slot select (0 = slots 0/1), b4 = sense enable, b7:5 read-only |
 | `c007` | **Sense ADC clock dividers** (RT1318 CLK6): changing b7:5 makes a 1 kHz stimulus appear at 4/8/1.5/6 kHz, clearing b4 at 0.5 kHz; b3:1 non-zero corrupts V. Keep 0x11 |
 | `c008` | **Sense filter clock ratios** (RT1318 CLK7), b7:4 = I, b3:0 = V: codes 1–3 clean, all others give broadband garbage (no clean level change). Keep 0x11 |
-| `c093` b7 | Silence-detect enable: the vendor driver writes `c093` = 0x80/0x00 (and `cf02` = 0x00/0x10), at the spot where RT1308 sets its upstream-named silence-detection bit (RE corroboration) |
+| `c093` b7 + `cf02` b4 | Silence detection (`SIL_DET`, `SIL_DET2`): with it on, after digital silence the output stays muted until content of ~70 Hz or more arrives, so a lone low pilot never reaches the speaker. Off = `c093` 0x00 **and** `cf02` 0x10 (bit 7 alone is not enough, measured 2026-10-14); the vendor driver turns it off around every R0 calibration |
 | `c60e` | b2 clear = speaker drive −6.3 dB; b1/b7 read-only; b0/b3/b6 no effect |
 | `c60c` | Per-channel drive: b1 = left, b2 = right (clear: that speaker −18 dB V / −30 dB I); b0/b4/b5 no effect; b3/b6/b7 read-only (writable mask 0x37) |
 | `c60b` | b7:6: clearing either replaces the sense content with an internal ~10 kHz signal (self-test source?) |
@@ -128,8 +128,8 @@ best guess:
 - **Windows traces** (two boot traces and the calibration `broadtrace.etl`): all 49 distinct RT1316
   writes decode completely with `rtk regs annotate` (no unknown register, no uncovered set bit).
   The first boot trace shows the vendor's silence-detect routine running around an R0
-  calibration: at V/I start `c093` = 0x00 and `cf02` = 0x10 (silence detection off, so sense keeps
-  flowing), PROTECTION_ON, an INIT replay after ~5 s, then `c093` = 0x80, `cf02` = 0x00 after the
+  calibration: at V/I start `c093` = 0x00 and `cf02` = 0x10 (silence detection off, so the low-frequency
+  measurement reaches the speaker after silence; see VI-SENSE.md §10.4), PROTECTION_ON, an INIT replay after ~5 s, then `c093` = 0x80, `cf02` = 0x00 after the
   stream closes. Outside the bridge, the only COEF Windows writes is 0x10.
 - **Razer Blade 16 capture** (`data/razer/`): its amp is an RT1318/ALC1318-family part (`c121`,
   `ea00`, `f10x`, written through the ALC298 bridge layout). It shares only the `c000`–`c007`

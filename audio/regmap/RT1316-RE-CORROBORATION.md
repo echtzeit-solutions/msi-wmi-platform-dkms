@@ -93,7 +93,7 @@ if (type == 0x1316) { AmpWrite(slave, 0xc093, on ? 0x80 : 0); AmpWrite(slave, 0x
 - The caller (through the vtable) was not traced.
 - Proposal for `rt1316.rs`:
   - c093 b7 `SIL_DET_EN`, sources `decompiled` + `sibling` + `vendor-data` (INIT 0x80);
-  - cf02 b4 `SIL_DET_OVERRIDE?`, sources `decompiled` + `inferred`.
+  - cf02 b4 `SIL_DET2_OFF` (was `SIL_DET_OVERRIDE?`): measured 2026-10-14, set together with c093 b7 clear it turns silence detection off (VI-SENSE.md §10.4).
 
 Neighbouring functions, labelled:
 - `RtkAmp_SilenceDetectCfg_RT1308` @ `0x4c9c18`: Get/Set of the RT1308 SIL_DET fields. RT1308 only, no RT1316 branch.
