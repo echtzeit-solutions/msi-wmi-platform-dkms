@@ -1,0 +1,56 @@
+From fe055207e5378e0c5864fabafd315b54f854f817 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 17:40:39 +0200
+Subject: [PATCH 16/16] ALSA: hda: rt1316: run the vendor initialisation by
+ default
+
+Windows runs the vendor's full register initialisation at driver load;
+this driver kept whatever firmware had set up unless full_init=1. Make
+the full initialisation the default, so the amplifier starts from a
+known state whatever firmware or an earlier driver left behind.
+full_init=0 keeps the firmware state as before.
+
+Tested on the MS-16V5: binds, V/I sense data intact, playback at
+-0.45 dB against the firmware state (660 Hz at the speaker terminals,
+I/V sense capture).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01L4xmwLA7s8KX2J4SnzvfhK
+---
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
+index f10da12f7fa9..80954f2daa83 100644
+--- a/sound/hda/codecs/side-codecs/rt1316_hda.c
++++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
+@@ -4,10 +4,10 @@
+ //
+ // The amplifier has no ACPI node and no host I2C adapter: the codec fixup
+ // creates an auxiliary device for it and register access goes through the
+-// codec (realtek_i2c_bridge). Firmware usually initialises the amplifier
+-// already; this driver enables its V/I sense output, switches it on and off
+-// around playback, exposes a few mixer controls and can run the vendor's full
+-// register initialisation (full_init=1).
++// codec (realtek_i2c_bridge). This driver runs the vendor's full register
++// initialisation (full_init=0 keeps what firmware set up instead), enables the
++// V/I sense output, switches the amplifier on and off around playback and
++// exposes a few mixer controls.
+ //
+ // Register and field names follow the map in the generator repository
+ // (rtk-regs, RT1316-REGISTERS.md): names of bits whose effect was measured on
+@@ -192,9 +192,9 @@ static bool power_gating = true;
+ module_param(power_gating, bool, 0444);
+ MODULE_PARM_DESC(power_gating, "Switch the amplifier off while nothing plays (default on)");
+ 
+-static bool full_init;
++static bool full_init = true;
+ module_param(full_init, bool, 0444);
+-MODULE_PARM_DESC(full_init, "Run the vendor's full register initialisation on probe and after a state loss");
++MODULE_PARM_DESC(full_init, "Run the vendor's full register initialisation on probe and after a state loss (default on)");
+ 
+ static bool silence_detect;
+ module_param(silence_detect, bool, 0444);
+-- 
+2.53.0
+

@@ -33,6 +33,10 @@ the patch series from `dkms/patches/7.0.0/` against Ubuntu's `linux-source-7.0.0
    suspend left the amplifier powered through s2idle.
 14. `ALSA: hda/realtek: i2c bridge: wait for START and BUSY to clear`: the bridge poll
    checked BUSY alone, so a transfer could be read back before it had started.
+15. `ALSA: hda: rt1316: keep silence detection off by default`: it faded in the first
+   ~200 ms of every sound after a pause.
+16. `ALSA: hda: rt1316: run the vendor initialisation by default`: start from the vendor's
+   register state, as Windows does.
 
 The series is maintained as commits on the `audio-rt1316` branch of
 `~/src-laptop/linux-audio` (a worktree of the mainline clone) and exported with
@@ -74,12 +78,13 @@ sudo ./install-dkms.sh remove
 - Sets up the I/V sense output at probe (`DAI_CTRL1`, `IV_TX_CTRL`). Firmware leaves
   `0xc091` bit 4 clear, which holds the I/V sense output (codec ADC 0x07 loopback) at
   zero; see `../VI-SENSE.md` §10.
-- `full_init=1` runs the vendor's complete INIT (39 writes) on probe and after a state
-  loss.
-- `RT1316 Silence Detect Switch` (default on, as firmware leaves it). With it on, the amp
-  keeps its output muted after digital silence until content of roughly 70 Hz or more
-  arrives, so a low tone alone (e.g. a 17.6 Hz R0 pilot) never reaches the speaker; music
-  is not affected. Off takes two registers (`0xc093` bit 7 clear, `0xcf02` bit 4 set).
+- Runs the vendor's complete INIT (39 writes) on probe and after a state loss, as
+  Windows does at driver load; `full_init=0` keeps the firmware state instead.
+- `RT1316 Silence Detect Switch` (default off; `silence_detect=1` keeps it on, as firmware
+  leaves it). With it on, the amp mutes its output after about half a second of digital
+  silence: the first ~200 ms of the next sound fade in (muted ~140 ms, then a ramp), and a
+  low tone alone (e.g. a 17.6 Hz R0 pilot) never reaches the speaker. Off takes two
+  registers (`0xc093` bit 7 clear, `0xcf02` bit 4 set).
 - V/I sense capture on device 2 (`arecord -D hw:<card>,2 -f S32_LE -r 48000 -c 2`):
   2-channel frames alternating (I left, I right), (V left, V right), slot tags in bits 9:8.
 - Writes the register cache back if the amplifier lost its state over suspend.

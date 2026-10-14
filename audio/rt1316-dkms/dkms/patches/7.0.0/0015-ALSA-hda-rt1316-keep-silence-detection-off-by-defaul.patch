@@ -1,0 +1,83 @@
+From 73b735b08eabfd91d638d9350b87f09703caffec Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Wed, 14 Oct 2026 17:39:37 +0200
+Subject: [PATCH 15/16] ALSA: hda: rt1316: keep silence detection off by
+ default
+
+With silence detection on, the amplifier mutes its output after about
+half a second of digital silence and, when content returns, keeps it
+muted for ~140 ms and then ramps it up: the first ~200 ms of a sound
+are lost. Measured on the MS-16V5 with the I/V sense capture (three
+200 ms 660 Hz beeps after idle): with silence detection on, the first
+beep reaches full level 210 ms after its start; with it off, all three
+are at full level within 12.5 ms.
+
+The amplifier is already switched off by power gating once nothing
+plays, so silence detection only acts inside open streams. Turn it off
+at probe; silence_detect=1 keeps the firmware behaviour, and the mixer
+switch still changes it at runtime.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01L4xmwLA7s8KX2J4SnzvfhK
+---
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
+index 7376aadbc6cc..f10da12f7fa9 100644
+--- a/sound/hda/codecs/side-codecs/rt1316_hda.c
++++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
+@@ -162,7 +162,7 @@ struct rt1316_hda {
+ 	bool playing;
+ 	bool powered;
+ 	bool advance;
+-	/* silence detection, on as firmware and the vendor INIT leave it */
++	/* silence detection (firmware and the vendor INIT leave it on) */
+ 	bool sil_det;
+ 	/* registers written by this driver, restored after a state loss */
+ 	DECLARE_BITMAP(written, RT1316_NUM_REGS);
+@@ -196,6 +196,10 @@ static bool full_init;
+ module_param(full_init, bool, 0444);
+ MODULE_PARM_DESC(full_init, "Run the vendor's full register initialisation on probe and after a state loss");
+ 
++static bool silence_detect;
++module_param(silence_detect, bool, 0444);
++MODULE_PARM_DESC(silence_detect, "Keep the amplifier's silence detection on, as firmware leaves it (default off: it mutes the first ~200 ms after silence)");
++
+ static bool interlock = true;
+ module_param(interlock, bool, 0444);
+ MODULE_PARM_DESC(interlock, "Cap the speaker gain at the Basic level unless a speaker protection daemon unlocks it (default on)");
+@@ -346,8 +350,11 @@ static int rt1316_apply_gain(struct rt1316_hda *amp)
+ /*
+  * Silence detection keeps the output muted after digital silence until content
+  * of roughly 70 Hz or more arrives, so a lone low-frequency pilot never reaches
+- * the speaker. The vendor driver turns it off around an R0 calibration; both
+- * registers are needed. They hold status bits, so they are written as a pair
++ * the speaker, and fades the first ~200 ms of a sound in after more than about
++ * half a second of silence. The vendor driver turns it off around an R0
++ * calibration; this driver keeps it off unless silence_detect=1. Power gating
++ * already switches the amplifier off once nothing plays. Both registers are
++ * needed. They hold status bits, so they are written as a pair
+  * from amp->sil_det rather than restored from the cache.
+  */
+ static int rt1316_apply_sil_det(struct rt1316_hda *amp)
+@@ -1039,7 +1046,7 @@ static int rt1316_hda_probe(struct auxiliary_device *auxdev,
+ 	amp->addr7 = pdata->addr7;
+ 	amp->index = auxdev->id;
+ 	amp->gating = power_gating;
+-	amp->sil_det = true;
++	amp->sil_det = silence_detect;
+ 	err = devm_mutex_init(dev, &amp->lock);
+ 	if (err)
+ 		return err;
+@@ -1078,6 +1085,7 @@ static int rt1316_hda_probe(struct auxiliary_device *auxdev,
+ 		} else {
+ 			rt1316_write_seq(amp, rt1316_sense_tx_seq,
+ 					 ARRAY_SIZE(rt1316_sense_tx_seq));
++			rt1316_apply_sil_det(amp);
+ 			/*
+ 			 * Firmware leaves the amplifier on, but an earlier
+ 			 * driver may not have: start from what the chip
+-- 
+2.53.0
+
