@@ -36,7 +36,7 @@ claims must not end up in kernel code or changelogs. The kernel series stays cle
 RT1316-specific comment (the `0xc091` sense enable) is measured and backed by vendor data.
 
 Coverage (2026-10-13):
-- RT1316: 65 registers, 145 fields. 48 confirmed, 10 corroborated, 1 inferred, 6 named. Measured writable masks for 61 registers (`rt1316::WRITABLE`).
+- RT1316: 110 registers, 157 fields. 68 confirmed, 31 named, 11 corroborated. Measured writable masks for 61 registers (`rt1316::WRITABLE`). 45 of the registers are the low-confidence placeholders merged 2026-10-14 (§3).
 - ALC274 COEFs: 19 registers, 22 fields. 6 confirmed, 10 named, 3 corroborated.
 
 No register-level claim rests on decompilation alone. The RTKAMPI opcodes and the Windows registry
@@ -122,6 +122,14 @@ best guess:
 - PLL/analog `c7xx`.
 
 `SDW_ONLY_WRITES` lists upstream SoundWire values that must not be copied to the I2S setup.
+
+Placeholders (merged 2026-10-14 from `regmap/static/RT1316-PROPOSED-REGDEFS.tsv`): the upstream SoundWire
+addresses (`0x2232`-`0x3217`, `d001`-`d003`, `d102`, `cf00`/`cf01`/`cf03`, `c002`, `c00c`-`c00e`, `c011`, `c428`,
+the `0x41xxxxxx` SDCA controls), the constant status bytes `c080`-`c083` and `c400`-`c40b`, and the candidates
+`c070` (RX select, RT1308 analogy) and `c094` (TX DAC slot, RT1318 analogy). They give dumps a name and record
+the defaults; most say where a register sits, not what it does. One new fact among them: `c082` bit 7
+(`PROT_ACTIVE`) reads 1 exactly while `c00b` bit 3 (PROTECTION_ON) is set. The proposed rename of `c0b0` to
+`IV_ROUTE_C0B0` was not taken: the measured `SENSE_MODE_C0B0` stands.
 
 ### 3.2 Cross-check against captures
 

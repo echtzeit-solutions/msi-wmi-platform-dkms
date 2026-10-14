@@ -17,6 +17,15 @@ Updates after compilation (2026-10-13):
 - The SoundWire region (`0x2f00-0x2f60`, `0x3000-0x3220`, `0xd000-0xd004`) reads over I2C and does not change between
   idle and playback; `0x3004`/`0x3005` = 0x01/0x23 again.
 
+Merged into the crate (2026-10-14, from `static/RT1316-PROPOSED-REGDEFS.tsv`): the upstream SoundWire addresses
+(`0x2232`, `0x2f0a`, `0x2f36`, `0x2f55`, `0x3101`, `0x3202`-`0x3217`, `d001`-`d003`, `d102`, `c002`, `c00c`-`c00e`,
+`c011`, `cf00`/`cf01`/`cf03`, `c428`, the SDCA controls), the measured-but-unnamed status bytes (`c080`-`c083`,
+`c400`-`c40b`) and the candidates `c070`/`c094` now have `RegDef`s under the names in the tables below. Most are
+low confidence: names say where they sit, not what they do. New finding: `c082` bit 7 reads 1 exactly while `c00b`
+bit 3 (PROTECTION_ON) is set (`PROT_ACTIVE`, measured + inferred). `c40d` gained the negative result that no vendor
+code reads it. Not merged: the TSV's `IV_ROUTE_C0B0` (conflicts with the measured `SENSE_MODE_C0B0`, §6) and its
+ALC245 `CODEC_TEMP` row (another codec).
+
 ## 0. Sources and conventions
 
 | Tag | Source |
@@ -66,20 +75,20 @@ registers, which match the measured tag layout.
 
 | Addr | Proposed name | Access | UP default / UP write | LIVE-1012 | Fields / meaning | Conf | Sources |
 |---|---|---|---|---|---|---|---|
-| `0x2232` | `SDW_IP_2232` | rw | – / 0x80 ("for IV sense") | 0x00 | unknown; rt711/715 default 0x80 | U | UP, SIB |
-| `0x2f0a` | `SDW_IP_2F0A` | rw | – / 0x00 | 0x01 | rt712-dmic default 0x01 | U | UP, SIB |
-| `0x2f36` | `SDW_IP_2F36` | rw | – / 0x8e | 0x8e | rt712 0xcf, rt722 0x00 | U | UP, SIB |
-| `0x2f55` | `SDW_IP_2F55` | vol (rt1318) | – / 0x03 | 0x00 | rt1318 0x22, rt1017 0x02 | U | UP, SIB |
+| `0x2232` | `SDW_2232` (SDW-only) | rw | – / 0x80 ("for IV sense") | 0x00 | unknown; rt711/715 default 0x80 | U | UP, SIB |
+| `0x2f0a` | `SDW_2F0A` | rw | – / 0x00 | 0x01 | rt712-dmic default 0x01 | U | UP, SIB |
+| `0x2f36` | `SDW_2F36` | rw | – / 0x8e | 0x8e | rt712 0xcf, rt722 0x00 | U | UP, SIB |
+| `0x2f55` | `SDW_2F55` | vol (rt1318) | – / 0x03 | 0x00 | rt1318 0x22, rt1017 0x02 | U | UP, SIB |
 | `0x3004` | `IV_TAG_I` (UP: "Left V/I Tag Select") | rw | 0x00 / 0xa0 | **0x01** | see below | **I** (fits C data) | UP, LIVE-1012, MEAS |
 | `0x3005` | `IV_TAG_V` (UP: "Right V/I Tag Select") | rw | 0x00 / 0xb1 | **0x23** | see below | **I** | UP, LIVE-1012, MEAS |
-| `0x3101` | – | rw | – / 0x00 | 0x00 | | U | UP |
-| `0x3202` | – | rw | – / 0x02 | 0x00 | rt1318 default 0x00 | U | UP, SIB |
-| `0x3203-0x320e` | (rt1318: `0x3203` = `SAPU_SM`) | readable | – | – | | N(sib) | UP, SIB |
-| `0x3206` | – | rw | 0x00 / 0x80 | 0x00 | rt1017 writes 0x80 | U | UP, SIB |
-| `0x3211` | – | rw | – / 0x0b | 0x09 | | U | UP, LIVE-1012 |
-| `0x3216` | – | rw | – / 0x06 | 0x0a | | U | UP, LIVE-1012 |
-| `0x3217` | – | rw | – / 0xb5 | 0x55 | | U | UP, LIVE-1012 |
-| `0xd001-0xd004` | – | ? | – / 03 bf 03 bf | 03 ff 03 (d001-d003) | look like two 16-bit L/R values (0x03bf UP, 0x03ff live) | U | UP, LIVE-1012 |
+| `0x3101` | `SDW_3101` | rw | – / 0x00 | 0x00 | | U | UP |
+| `0x3202` | `SDW_3202` | rw | – / 0x02 | 0x00 | rt1318 default 0x00 | U | UP, SIB |
+| `0x3203-0x320e` | block in `rt1316::BLOCKS` (rt1318: `0x3203` = `SAPU_SM`) | readable | – | – | | N(sib) | UP, SIB |
+| `0x3206` | `SDW_3206` | rw | 0x00 / 0x80 | 0x00 | rt1017 writes 0x80 | U | UP, SIB |
+| `0x3211` | `SDW_3211` | rw | – / 0x0b | 0x09 | | U | UP, LIVE-1012 |
+| `0x3216` | `SDW_3216` | rw | – / 0x06 | 0x0a | | U | UP, LIVE-1012 |
+| `0x3217` | `SDW_3217` | rw | – / 0xb5 | 0x55 | | U | UP, LIVE-1012 |
+| `0xd001-0xd004` | `SDW_D001`..`SDW_D003` (d004 not in the map) | ? | – / 03 bf 03 bf | 03 ff 03 (d001-d003) | look like two 16-bit L/R values (0x03bf UP, 0x03ff live) | U | UP, LIVE-1012 |
 
 `0x3004/0x3005` field breakdown (UP kcontrols: "Left V Tag" bits 2:0 and "Left I Tag" bits 6:4 of `0x3004`,
 the same for Right in `0x3005`, 3-bit tags):
@@ -101,12 +110,12 @@ meaningful through the I2C bridge:
 
 | Control | Address | UP default | Notes |
 |---|---|---|---|
-| UDMPU21 cluster ("RX Channel Select") | `0x41080100` | 0 | enum `L,R / L,L / L,R / L,L+R / R,L / R,R / R,L+R / L+R,L / L+R,R / L+R,L+R` |
-| FU21 mute L / R | `0x41000189` / `0x4100018a` | 1 / 1 | DAC mute (DAPM "DAC Switch", inverted) |
+| `SDCA_UDMPU21_CLUSTER` ("RX Channel Select") | `0x41080100` | 0 | enum `L,R / L,L / L,R / L,L+R / R,L / R,R / R,L+R / L+R,L / L+R,R / L+R,L+R`. The only named RX select for this chip; the Windows amp write path (16-bit register) cannot address it |
+| `SDCA_FU21_MUTE_L` / `_R` | `0x41000189` / `0x4100018a` | 1 / 1 | DAC mute (DAPM "DAC Switch", inverted) |
 | FU21 volume (defined, unused) | `0x41000191` (L) | – | |
-| XU24 bypass | `0x41001208` | 1 | UP blind write sets 0 (DSP not bypassed) |
-| PDE23 / PDE27 / PDE22 req. power state | `0x41001888` / `0x41001908` / `0x41001988` | 3 | class-D path, PS0 on play, PS3 off |
-| PDE24 req. power state | `0x41001a08` | 3 | I/V sense supply (DAPM "PDE 24") |
+| `SDCA_XU24_BYPASS` | `0x41001208` | 1 | UP blind write sets 0 (DSP not bypassed) |
+| `SDCA_PDE23/27/22_REQ_PS` | `0x41001888` / `0x41001908` / `0x41001988` | 3 | class-D path, PS0 on play, PS3 off |
+| `SDCA_PDE24_REQ_PS` | `0x41001a08` | 3 | I/V sense supply (DAPM "PDE 24") |
 
 ---
 
@@ -119,7 +128,7 @@ encodings below are rt1318's; they are plausible but not verified for RT1316.
 |---|---|---|---|---|---|---|---|---|
 | `c000` | `SW_RESET` | vol, write `0x02` = soft reset | – | 00 | not written | bit1 soft reset (UP `rt1316_io_init`, rt1017 the same) | N | UP, SIB |
 | `c001` | `CLK1` (clock source) | rw | 00 | **14** | 14 (all SKUs) | rt1318: `[6:4]` PLL input (0 BCLK0, 1 BCLK1, 2 RC, 3 MCLK, 4-7 SDW1-4), `[2:0]` SYSCLK (0 BCLK, 1 SDW, 2 PLL2F, 3 PLL2B, 4 MCLK, 5-7 RC). I2S: 0x14; UP SDW: 0x45; rt1318-sdw 0x43 | N(sib)/I encoding | UP, SIB, WIN |
-| `c002` | – | rw? | 00 | 00 | – | | U | UP |
+| `c002` | `CLK_C002` | rw? | 00 | 00 | – | | U | UP |
 | `c003` | `CLK2` | rw | 00 | 00 | 00 | rt1318: `[5:4]` DIV_AP, `[1:0]` DIV_DAMOD (/1,/2,/4,/8) | N(sib) | SIB, WIN |
 | `c004` | `CLK3` | rw | 00 | 11 | 11 | rt1318: `[6:4]` AD_STO1 div, `[2:0]` AD_STO2 div (/1../16): /2,/2 | N(sib) | SIB, WIN |
 | `c005` | `CLK4` | rw | 00 | 00 | 00 | rt1318: AD_ANA_STO1/2 div | N(sib) | SIB |
@@ -129,7 +138,7 @@ encodings below are rt1318's; they are plausible but not verified for RT1316.
 | `c009` | `CLK8` | rw | 00 | 00 | 00 | UP "for IV sense" group | I | UP, WIN |
 | `c00a` | `CLK_EN1` | rw | 00 | d8 | d8 | probably per-block clock enables (rt1318 default fc) | I | SIB, WIN |
 | `c00b` | `CLK_EN2` | rw (bits 3 and 4 read back: LIVE-1012 = bf) | 00 | **a7** (firmware) | INIT **b7**; PRON/PROF **bf**; 127 SKUs put bf in INIT | bit4: set by INIT (firmware leaves 0); bit3: set by PROTECTION_ON/OFF (identical bytes); UP SDW writes 0x30 | C (readback), I (meaning: clock enable for the protection/sense DSP blocks) | WIN, SKU, LIVE, LIVE-1012, MEAS |
-| `c00c-c00e` | `CLK_EN3..5`? | rw | 00 | 00 | – | | U | UP, SIB |
+| `c00c-c00e` | `CLK_C00C`..`CLK_C00E` (was `CLK_EN3..5`?) | rw | 00 | 00 | – | | U | UP, SIB |
 | `c00f` | `CLK_EN6` | rw | 00 | f7 | f7 | UP SDW writes 0x01 | I | UP, WIN |
 
 `c00b` bits for Rust (I = inferred meaning, names provisional):
@@ -149,7 +158,7 @@ encodings below are rt1318's; they are plausible but not verified for RT1316.
 | Addr | Proposed name | Access | UP default | LIVE | WIN | Fields | Conf | Sources |
 |---|---|---|---|---|---|---|---|---|
 | `c010` | `DAC_VOL_CTL` | rw | a5 | a5 | not written (123 other SKUs write **0x65**) | `[7:6]` volume-change mode: 0 immediately, 1 zero crossing, 2 zero crossing + soft ramp (3 = undefined). `[5:0]` = 0x25: unknown (ramp rate?) | N (UP enum "DAC Output Vol Control", OURS "RT1316 DAC Volume Ramp") | UP, OURS, SKU |
-| `c011` | – | rw | 00 | 00 | – (UP "for IV sense" writes 0) | | U | UP |
+| `c011` | `DAC_C011` | rw | 00 | 00 | – (UP "for IV sense" writes 0) | | U | UP |
 | `c012` | `DAC_GAIN_L` | rw (polled readback follows writes, gainpoll.txt) | ff | ef | BASIC ef, ADVANCE f7 | `[7:0]` gain code, **0.375 dB/step** (Advance-Basic = 8 codes = +3.1 dB measured). Absolute scale by rt1305 analogy: dB = code×0.375 − 94.35, so ff = +1.28, f7 = −1.73, ef = −4.73 dB (unverified) | C (step), N(rt1305, absolute) | MEAS, SIB, WIN |
 | `c013` | `DAC_GAIN_R` | rw | ff | ef | as c012 | same | C | same |
 | `c014` | – | rw | 40 | 40 | – | | U | UP |
@@ -178,7 +187,8 @@ SKU spread for c012/c013 (Basic/Advance): ef/f7 (most), f2/fa, e1/e9, ee/ee, f1,
 | `c055` | – | ? | – | 01 | – | | U |
 | `c060` | – | ? | – | 01 | – | | U |
 | `c073` | – | ? | – | 06 | – | | U |
-| `c080-c083` | `STATUS_C080..83`? | ? | – | 40 2f 3b 02 | – | never written by anyone; candidate status/ADC readings | U |
+| `c070` | `RX_DATA_SEL_C070` | ? | – | 00 | – | candidate RX channel select (`[1:0]`) by RT1308-SDW analogy only (`0xc000 \| DATA_PATH<<4`, LR/LL/RL/RR); never bit-tested | U |
+| `c080-c083` | `STATUS_C080`..`STATUS_C083` | ? (c082 ro) | – | 40 2f 3b 02 | – | never written by anyone; `c080`, `c081`, `c083` constant in all 643 bit/loud-test status samples; candidate status/ADC readings. **`c082` bit 7 = `PROT_ACTIVE`**: reads 1 (0xbb) while `c00b` bit 3 is set (af/bf), 0 (0x3b) with a7/b7 | U; I (c082 b7) |
 | `c086-c087` | – | ? | – | ff 07 | – | | U |
 
 ---
@@ -190,7 +200,7 @@ SKU spread for c012/c013 (Basic/Advance): ef/f7 (most), f2/fa, e1/e9, ee/ee, f1,
 | `c090` | `DAI_CTRL1` | rw | blind **b0** (SDW) | 87 | 87 | INIT/BASIC/ADVANCE **87** | single-amp 87; dual-amp SKUs: amp 0x20 = **8f**, amp 0x24 = **9f**. So bit3 = something set in 2-amp (4-slot TDM?) setups, bit4 = picks the second amp's slot pair. bits 2:0 = 7, bit7 = 1 in all I2S configs. Likely the I2S/TDM RX format & slot register | I | WIN, SKU, UP |
 | `c091` | `DAI_CTRL2` / `IV_TX_CTRL` | rw | not in UP | **11** | 01 (firmware) | INIT/BASIC/ADVANCE **11** | **bit4 = V/I sense output enable: 0 → sense samples all zero, 1 → live V/I on the I2S feedback (A/B measured)**. bit0 = 1 always. Dual-amp SKUs: amp 0x20 = 01, amp 0x24 = **0b** (bits 3,1). So `[3:0]` likely a TX slot/format select and bit4 an enable used only in 2-slot I2S | **C** (bit4), I (rest) | MEAS, WIN, SKU |
 | `c093` | `SIL_DET` (was `STATUS_C093`) | vol; bit7 rw, bits 2:0 ro | – / blind 80 | 87 | 87 | INIT 80 | write 0x80, reads 0x87 in both on and idle | C (readback), U (meaning) | UP, WIN, LIVE, COLD |
-| `c094` | – | ? | – | 10 | – | – | | U | |
+| `c094` | `TX_DAC_SLOT_C094` (candidate) | rw 0x77 | – | 10 | – | – | two 3-bit fields `[6:4]` = 1, `[2:0]` = 0 in the shape of RT1318 TDM_CTRL9 `TX_L_DAC1_1[6:4]` (RT1308 `I2S_TX_DAC_SET` follows IV_SENSE); changing it live had no effect on 2-slot playback | U | SIB, MEAS |
 | `c09a` | – | ? | – | 30 | – | – | | U | |
 | `c09c` | `PWR_CTRL` | **write ≠ read** | blind **7b** (SDW) | 00 (gated) | 61 (on) | INIT 71, POWERON **71**, POWEROFF **70** (5 SKUs: 7b/7a) | write: bit0 = amp on (1) / off (0); bit4 = strobe/apply, never reads back; bits 6:5 written 1 always; bits 3,1 optional (UP SDW and 5 SKUs set them; meaning unknown, maybe SDW/sense related). Read: **0x61 when on, 0x00 when off**: read bits 6:5 and 0 behave as status | **C** (r/w behaviour), I (bit names) | MEAS, OURS, WIN, SKU, UP |
 | `c09d` | `PWR_STATUS` | vol; bit7 rw, bits 2:0 ro | – / blind 80 | **80** (off) | **87** (on) | INIT 80 | bits 2:0 = 7 only while the amp is on: per-block power-good/ready flags | I (two observations) | UP, WIN, LIVE, COLD |
@@ -198,7 +208,7 @@ SKU spread for c012/c013 (Basic/Advance): ef/f7 (most), f2/fa, e1/e9, ee/ee, f1,
 | `c0a0-c0a1` | – | ? | – | 21 78 | – | – | | U | |
 | `c0a2` | – | rw | – | 01 | – | 01 | | U | WIN |
 | `c0a3` | `PWR_CTRL2`? | vol | – / blind **71** | 70 | – | not written | same 0x7x pattern as `c09c`; UP SDW writes "on" 0x71. Live 0x70 while V/I works, so not needed for I2S | I | UP, LIVE, LIVE-1012 |
-| `c0b0` | – | rw | – / blind **77** twice ("for IV sense") | 00 | – | not written | SDW-only IV routing? Not needed for I2S V/I (measured with 00) | I | UP, LIVE-1012 |
+| `c0b0` | – | rw | – / blind **77** twice ("for IV sense") | 00 | – | not written | SDW-only IV routing? Not needed for I2S V/I (measured with 00). The crate keeps the measured `SENSE_MODE_C0B0` (§3.1 of `../REGISTERS.md`); the proposed `IV_ROUTE_C0B0` was not merged | I | UP, LIVE-1012 |
 
 `c09c` as a Rust model: separate `PwrCtrlWrite { on: bit0, opt1: bit1, opt3: bit3, strobe: bit4 = 1, fixed6_5: 0b11 }`
 and `PwrStatusRead { on: bit0, st5: bit5, st6: bit6 }`. Never read-modify-write it.
@@ -250,13 +260,13 @@ MS-16V5 (MSI_131E) writes none of these; the chain is identity, EQ disabled.
 
 | Addr | LIVE | UP | Notes | Conf |
 |---|---|---|---|---|
-| `c400` | 40 | readable | | U |
-| `c401` | 0c | | | U |
-| `c402`, `c404`, `c406` | 80 80 80 | | three identical bytes | U |
-| `c408-c409` | 02 e1 | | 16-bit 0x02e1 = 737? | U |
-| `c40b` | 01 | | | U |
-| `c40d` | 3a | | 0x3a = 58: candidate die temperature in °C | U |
-| `c427-c428` | ff 1f | **vol** | 13-bit 0x1fff? live measurement (PVDD/temperature/IV peak), saturated or idle code | U (vol = hardware-updated) |
+| `c400` | 40 | readable | `MEAS_C400` | U |
+| `c401` | 0c | | `MEAS_C401` | U |
+| `c402`, `c404`, `c406` | 80 80 80 | | three identical bytes (`MEAS_C402/C404/C406`) | U |
+| `c408-c409` | 02 e1 | | 16-bit 0x02e1 = 737?, constant under load (`MEAS_C408`, `MEAS_C409`) | U |
+| `c40b` | 01 | | `MEAS_C40B` | U |
+| `c40d` | 3a | | `MEAS_C40D`. 0x3a = 58, constant over 90 s polling, 3 min pink noise and PROTECTION_ON; no vendor code (RTKVHD64, APO, DAT) reads it. Not a temperature as far as anything shows | U |
+| `c427-c428` | ff 1f | **vol** | 13-bit 0x1fff? live measurement (PVDD/temperature/IV peak), saturated or idle code (`MEAS_C427`, `MEAS_C427_LO`) | U (vol = hardware-updated) |
 
 ---
 
@@ -308,9 +318,9 @@ writes (`c730`=06), which suggests these blocks share a POR pattern.
 
 | Addr | Proposed name | Access | UP | LIVE | WIN | Notes | Conf |
 |---|---|---|---|---|---|---|---|
-| `cf00-cf03` | `SCRATCH0..3`? | rw? | readable | 00 | – | rt1308-sdw uses `cf01` as a driver-owned "hibernation flag" (writes 1 after init, reads it to skip re-init). If RT1316 has the same scratch, it is a better state-loss sentinel than `c012` | N(sib, weak) |
+| `cf00-cf03` | `SCRATCH_CF00`, `SCRATCH_CF01`, `SIL_DET2` (cf02), `SCRATCH_CF03` | rw? | readable | 00 | – | rt1308-sdw uses `cf01` as a driver-owned "hibernation flag" (writes 1 after init, reads it to skip re-init). If RT1316 has the same scratch, it is a better state-loss sentinel than `c012` | N(sib, weak) |
 | `d101` | – | rw | default 00, blind **f0** | 00 | INIT 00 | rt1017 writes a0. SDW vs I2S interface select? | U |
-| `d102` | – | vol | default 30 | 30 | – | status | U |
+| `d102` | `STATUS_D102` | vol | default 30 | 30 | – | status | U |
 | `d103` | – | rw | default 00, blind **9b** | 00 | – | | U |
 
 ---
