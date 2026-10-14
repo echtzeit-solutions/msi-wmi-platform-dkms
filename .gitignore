@@ -21,3 +21,5 @@ __pycache__/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+# not a kbuild artefact: the DKMS package's module list
+!audio/rt1316-dkms/dkms/Kbuild.modules
