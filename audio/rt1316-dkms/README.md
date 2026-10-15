@@ -37,6 +37,8 @@ the patch series from `dkms/patches/7.0.0/` against Ubuntu's `linux-source-7.0.0
    ~200 ms of every sound after a pause.
 16. `ALSA: hda: rt1316: run the vendor initialisation by default`: start from the vendor's
    register state, as Windows does.
+17. `ALSA: hda: rt1316: add a switch for the amplifier's pilot tone`: the amp's own
+   17.578 Hz pilot (the vendor's PROTECTION_ON), for a protection daemon.
 
 The series is maintained as commits on the `audio-rt1316` branch of
 `~/src-laptop/linux-audio` (a worktree of the mainline clone) and exported with
@@ -85,6 +87,12 @@ sudo ./install-dkms.sh remove
   silence: the first ~200 ms of the next sound fade in (muted ~140 ms, then a ramp), and a
   low tone alone (e.g. a 17.6 Hz R0 pilot) never reaches the speaker. Off takes two
   registers (`0xc093` bit 7 clear, `0xcf02` bit 4 set).
+- `RT1316 Pilot Tone Switch` (default off; module parameter `pilot_tone`): `0xc00b`
+  bit 3, the vendor's PROTECTION_ON. The amp adds a 17.578 Hz tone of about 19 mV
+  (measured 18.7 mV) to the speaker output after every gain stage, so its level does
+  not depend on the volume; speakersafetyd measures the coil resistance from it
+  (`pilot_source = amp`). Silence detection mutes it with the rest of the output.
+  Never together with a pilot mixed into the stream: the two would beat.
 - V/I sense capture on device 2 (`arecord -D hw:<card>,2 -f S32_LE -r 48000 -c 2`):
   2-channel frames alternating (I left, I right), (V left, V right), slot tags in bits 9:8.
 - Writes the register cache back if the amplifier lost its state over suspend.

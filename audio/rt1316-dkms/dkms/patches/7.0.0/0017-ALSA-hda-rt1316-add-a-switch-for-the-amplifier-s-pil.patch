@@ -1,0 +1,158 @@
+From c294acce7885cd561984398e955c89836996abed Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Florian=20H=C3=A4nel?= <florian.haenel@echtzeit.solutions>
+Date: Thu, 15 Oct 2026 18:24:20 +0200
+Subject: [PATCH] ALSA: hda: rt1316: add a switch for the amplifier's pilot
+ tone
+
+The vendor driver turns on the RT1316's protection block (c00b bit 3,
+its PROTECTION_ON) after the initialisation. The amplifier then adds a
+17.578 Hz tone of about 19 mV to the speaker output, after the gain
+stages, and the Windows speaker protection measures the voice coil
+resistance from it in the V/I sense data. Silence detection mutes it with
+the rest of the output after digital silence.
+
+Add "RT1316 Pilot Tone Switch" and a pilot_tone module parameter (default
+off, as before), so that a protection daemon can use this pilot instead
+of mixing one into the stream. The bit is applied after the
+initialisation, which clears it, and kept in the register cache for
+resume and state loss.
+
+Tested on the MS-16V5: the control toggles c00b between 0xb7 and 0xbf
+on the chip. With the bit set during playback the V/I sense data shows a
+17.578 Hz line of 18.7 mV on both channels, independent of the amplifier
+and codec volume; it stops in digital silence with silence detection on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01L4xmwLA7s8KX2J4SnzvfhK
+---
+ sound/hda/codecs/side-codecs/rt1316_hda.c | 53 ++++++++++++++++++++++-
+ 1 file changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/sound/hda/codecs/side-codecs/rt1316_hda.c b/sound/hda/codecs/side-codecs/rt1316_hda.c
+index 80954f2daa83..fa96871c43dc 100644
+--- a/sound/hda/codecs/side-codecs/rt1316_hda.c
++++ b/sound/hda/codecs/side-codecs/rt1316_hda.c
+@@ -56,6 +56,7 @@
+ #define RT1316_CLK_EN1_SENSE		(BIT(6) | BIT(3))
+ #define RT1316_CLK_EN2		0xc00b
+ #define RT1316_CLK_EN2_VENDOR		(BIT(7) | BIT(5) | BIT(4) | GENMASK(2, 0))
++/* the vendor's PROTECTION_ON: the amplifier adds its 17.578 Hz pilot tone */
+ #define RT1316_CLK_EN2_PROT		BIT(3)
+ #define RT1316_CLK_EN6		0xc00f
+ #define RT1316_CLK_EN6_V_SENSE		BIT(7)
+@@ -164,12 +165,14 @@ struct rt1316_hda {
+ 	bool advance;
+ 	/* silence detection (firmware and the vendor INIT leave it on) */
+ 	bool sil_det;
++	/* the amplifier's pilot tone (the vendor turns it on after INIT) */
++	bool pilot;
+ 	/* registers written by this driver, restored after a state loss */
+ 	DECLARE_BITMAP(written, RT1316_NUM_REGS);
+ 	/* playback streams between OPEN and CLOSE */
+ 	unsigned int streams;
+ 	/* rt1316_ctls[], the mode and the interlock controls */
+-	struct snd_kcontrol *ctls[10];
++	struct snd_kcontrol *ctls[11];
+ 
+ 	/* requested per-speaker gain codes; applied as min(vol, cap) */
+ 	u8 vol[2];
+@@ -200,6 +203,10 @@ static bool silence_detect;
+ module_param(silence_detect, bool, 0444);
+ MODULE_PARM_DESC(silence_detect, "Keep the amplifier's silence detection on, as firmware leaves it (default off: it mutes the first ~200 ms after silence)");
+ 
++static bool pilot_tone;
++module_param(pilot_tone, bool, 0444);
++MODULE_PARM_DESC(pilot_tone, "Add the amplifier's 17.578 Hz pilot tone for speaker resistance measurement (default off)");
++
+ static bool interlock = true;
+ module_param(interlock, bool, 0444);
+ MODULE_PARM_DESC(interlock, "Cap the speaker gain at the Basic level unless a speaker protection daemon unlocks it (default on)");
+@@ -367,6 +374,20 @@ static int rt1316_apply_sil_det(struct rt1316_hda *amp)
+ 				   amp->sil_det ? 0 : RT1316_SIL_DET2_OFF);
+ }
+ 
++/*
++ * The vendor's PROTECTION_ON makes the amplifier add a 17.578 Hz tone of about
++ * 19 mV to the speaker output, after the gain stages, so its level does not
++ * depend on the volume. A protection daemon measures the voice coil
++ * resistance from it in the V/I sense data. Silence detection mutes it with
++ * the rest of the output after digital silence. INIT clears the bit, so it is
++ * applied after it.
++ */
++static int rt1316_apply_pilot(struct rt1316_hda *amp)
++{
++	return rt1316_update_bits(amp, RT1316_CLK_EN2, RT1316_CLK_EN2_PROT,
++				  amp->pilot ? RT1316_CLK_EN2_PROT : 0, NULL);
++}
++
+ /*
+  * The vendor INIT writes RESET first. Its effect is unknown and it does not
+  * read back, so it is written around the cache and not restored.
+@@ -384,6 +405,9 @@ static int rt1316_full_init(struct rt1316_hda *amp)
+ 	if (err)
+ 		return err;
+ 	err = rt1316_apply_sil_det(amp);
++	if (err)
++		return err;
++	err = rt1316_apply_pilot(amp);
+ 	if (err)
+ 		return err;
+ 	/* INIT leaves the gain registers at chip defaults (0xff) */
+@@ -778,6 +802,29 @@ static int rt1316_sil_det_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value
+ 	return err ? err : 1;
+ }
+ 
++static int rt1316_pilot_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++
++	guard(mutex)(&amp->lock);
++	uv->value.integer.value[0] = amp->pilot;
++	return 0;
++}
++
++static int rt1316_pilot_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
++{
++	struct rt1316_hda *amp = snd_kcontrol_chip(kc);
++	bool on = uv->value.integer.value[0];
++	int err;
++
++	guard(mutex)(&amp->lock);
++	if (amp->pilot == on)
++		return 0;
++	amp->pilot = on;
++	err = rt1316_apply_pilot(amp);
++	return err ? err : 1;
++}
++
+ /* private_value: left shift | right shift << 8; bits are "disable" (inverted) */
+ static int rt1316_sense_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uv)
+ {
+@@ -857,6 +904,8 @@ static const struct snd_kcontrol_new rt1316_ctls[] = {
+ 		   rt1316_sense_get, rt1316_sense_put, 3 | 1 << 8),
+ 	RT1316_CTL("RT1316 Silence Detect Switch", snd_ctl_boolean_mono_info,
+ 		   rt1316_sil_det_get, rt1316_sil_det_put, 0),
++	RT1316_CTL("RT1316 Pilot Tone Switch", snd_ctl_boolean_mono_info,
++		   rt1316_pilot_get, rt1316_pilot_put, 0),
+ };
+ 
+ static void rt1316_remove_controls(struct rt1316_hda *amp)
+@@ -1047,6 +1096,7 @@ static int rt1316_hda_probe(struct auxiliary_device *auxdev,
+ 	amp->index = auxdev->id;
+ 	amp->gating = power_gating;
+ 	amp->sil_det = silence_detect;
++	amp->pilot = pilot_tone;
+ 	err = devm_mutex_init(dev, &amp->lock);
+ 	if (err)
+ 		return err;
+@@ -1086,6 +1136,7 @@ static int rt1316_hda_probe(struct auxiliary_device *auxdev,
+ 			rt1316_write_seq(amp, rt1316_sense_tx_seq,
+ 					 ARRAY_SIZE(rt1316_sense_tx_seq));
+ 			rt1316_apply_sil_det(amp);
++			rt1316_apply_pilot(amp);
+ 			/*
+ 			 * Firmware leaves the amplifier on, but an earlier
+ 			 * driver may not have: start from what the chip
+-- 
+2.53.0
+
