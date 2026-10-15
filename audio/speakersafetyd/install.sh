@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Install speakersafetyd (the msi-ms16v5 fork) with its MS-16V5 integration:
 # the daemon and speakersafetyctl, its machine config, systemd unit, udev
-# trigger, D-Bus policy, polkit action and service user, and the PipeWire
-# pilot drop-ins. Needs the RT1316 kernel modules (../rt1316-dkms). Run with sudo:
-#   sudo ./install.sh [--pilot=filter|amp|none] [--silence=continuous|gated] [path]
-#   sudo ./install.sh --uninstall [path]
+# trigger, D-Bus policy, polkit action and service user, the PipeWire pilot
+# drop-in and the SOF V/I capture topology. Needs the RT1316 kernel modules
+# (../rt1316-dkms). Run with sudo:
+#   sudo ./install.sh [--pilot=filter|amp|none] [--silence=continuous|gated] [--force] <speakersafetyd checkout>
+#   sudo ./install.sh --uninstall <speakersafetyd checkout>
+# The checkout can also come from SPEAKERSAFETYD_SRC (sudo -E or env on the sudo line).
 # --pilot=filter (default): the PipeWire pilot filter in front of the speaker sink.
 # --pilot=amp: the RT1316's own pilot (needs the driver's pilot_tone support);
 #   no pilot filter, as two pilots would beat.
@@ -13,30 +15,36 @@
 # --silence=continuous (default): the amp's silence detection off, the pilot
 #   plays through digital silence. gated: on, as on Windows; the estimate
 #   pauses while the amp idles.
+# --force: install on a machine that is neither an MS-16V5 (codec SSID
+#   1462:131e) nor has the RT1316 DKMS modules.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=../../lib/common.sh
+. "$here/../../lib/common.sh"
 
-here="$(cd "$(dirname "$0")" && pwd)"
-user="${SUDO_USER:-$(id -un)}"
-uhome="$(getent passwd "$user" | cut -d: -f6)"
-
-uninstall=0 pilot=filter silence=continuous
-while [[ "${1:-}" == --* ]]; do
-    case "$1" in
-    --uninstall) uninstall=1 ;;
+parse_mode "$@"
+pilot=filter silence=continuous force=0 src=${SPEAKERSAFETYD_SRC:-}
+for a in "${ARGS[@]}"; do
+    case $a in
     --no-pilot) pilot=none ;;
-    --pilot=filter | --pilot=amp | --pilot=none) pilot="${1#--pilot=}" ;;
-    --silence=continuous | --silence=gated) silence="${1#--silence=}" ;;
-    *) echo "unknown option $1" >&2; exit 1 ;;
+    --pilot=filter | --pilot=amp | --pilot=none) pilot=${a#--pilot=} ;;
+    --silence=continuous | --silence=gated) silence=${a#--silence=} ;;
+    --force) force=1 ;;
+    -*) die "unknown option $a (see $0 --help)" ;;
+    *) src=$a ;;
     esac
-    shift
 done
-SRC="$(cd "${1:-${SPEAKERSAFETYD_SRC:-$uhome/src-laptop/speakersafetyd}}" && pwd)"
+need_root "$@"
 
-if [[ $EUID -ne 0 ]]; then echo "Run as root (sudo $0)"; exit 1; fi
-if [[ $pilot == amp ]] && ! modinfo -p snd-hda-scodec-rt1316 2>/dev/null | grep -q '^pilot_tone:'; then
-    echo "--pilot=amp needs an RT1316 driver with the pilot tone switch (../rt1316-dkms)" >&2
-    exit 1
-fi
+[[ -n $src ]] || die "no speakersafetyd checkout given.
+Pass its path as the last argument or set SPEAKERSAFETYD_SRC. It is the msi-ms16v5
+branch of a speakersafetyd fork (upstream: https://github.com/AsahiLinux/speakersafetyd);
+the fork is not public yet, see README.md."
+[[ -f $src/Makefile && -f $src/Cargo.toml ]] || die "$src is not a speakersafetyd checkout"
+SRC=$(cd "$src" && pwd)
+
+user=${SUDO_USER:-$(id -un)}
+uhome=$(getent passwd "$user" | cut -d: -f6)
 
 # Local install: binary and data under /usr/local, the files that the
 # system daemons only look for in /etc go there.
@@ -55,8 +63,8 @@ TPLG=/lib/firmware/updates/intel/sof-tplg/sof-hda-generic-2ch-altcap.tplg
 # replaced by speakersafetyctl calibrate
 OLD_CALIBRATE=/usr/local/bin/ms16v5-spkprot-calibrate
 
-if (( uninstall )); then
-    echo "==> Stopping speakersafetyd"
+if [[ $MODE == uninstall ]]; then
+    step "stopping speakersafetyd"
     systemctl stop speakersafetyd.service 2>/dev/null || true
     make -s -C "$SRC" uninstall "${MAKEVARS[@]}"
     rm -f "$PILOT" "$WPCONF" "$WPPILOT" "$WPSCRIPT" "$TPLG" "$DEFAULTS" "$OLD_CALIBRATE"
@@ -68,16 +76,33 @@ if (( uninstall )); then
     exit 0
 fi
 
-echo "==> Building $SRC as $user"
-sudo -u "$user" -H bash -lc "cd '$SRC' && cargo build --release"
+# The machine config and the PipeWire/WirePlumber drop-ins are for the MS-16V5;
+# the daemon is useless without the RT1316 driver's V/I sense PCM and controls.
+is_ms16v5() { grep -qs 'Subsystem Id: 0x1462131e' /proc/asound/card*/codec#*; }
+has_rt1316_driver() { modinfo -n snd-hda-scodec-rt1316 >/dev/null 2>&1; }
+if ! is_ms16v5 && ! has_rt1316_driver && (( !force )); then
+    die "neither an MS-16V5 (codec SSID 1462:131e) nor the RT1316 kernel modules (../rt1316-dkms).
+The machine config and PipeWire drop-ins are for the MS-16V5; --force installs anyway."
+fi
+has_rt1316_driver || warn "the RT1316 kernel modules are not installed (../rt1316-dkms); the daemon will not start until they are"
+if [[ $pilot == amp ]] && ! modinfo -p snd-hda-scodec-rt1316 2>/dev/null | grep -q '^pilot_tone:'; then
+    die "--pilot=amp needs an RT1316 driver with the pilot tone switch (../rt1316-dkms)"
+fi
 
-echo "==> Installing"
+# cargo usually lives in the user's ~/.cargo/bin, which sudo's PATH lacks
+cargo=$uhome/.cargo/bin/cargo
+[[ -x $cargo ]] || cargo=$(command -v cargo) ||
+    die "cargo not found for $user (install Rust with rustup or the distribution's cargo package)"
+step "building $SRC as $user"
+sudo -u "$user" -H env -C "$SRC" PATH="$(dirname "$cargo"):$PATH" "$cargo" build --release
+
+step "installing"
 make -s -C "$SRC" install "${MAKEVARS[@]}"
 # the daemon holds the V/I PCM: let PipeWire use the card anyway
 install -Dm0644 "$here/../wireplumber/ms16v5-spkprot.conf" "$WPCONF"
 rm -f "$WPPILOT" "$WPSCRIPT"
 args="--silence-policy $silence"
-case "$pilot" in
+case $pilot in
 filter)
     install -Dm0644 "$here/../pipewire/ms16v5-spkprot-pilot.conf" "$PILOT"
     args="--pilot-source filter $args" ;;
@@ -92,7 +117,7 @@ echo "SPEAKERSAFETYD_ARGS=$args" > "$DEFAULTS"
 install -Dm0644 "$here/../sof/sof-hda-generic-2ch-altcap.tplg" "$TPLG"
 rm -f "$OLD_CALIBRATE"
 
-echo "==> Service user, units, udev"
+step "service user, units, udev"
 systemd-sysusers
 systemctl daemon-reload
 udevadm control --reload
@@ -100,9 +125,9 @@ udevadm control --reload
 systemctl reload dbus.service 2>/dev/null || true
 
 # the V/I PCM: device 2 on legacy HDA, device 8 under SOF
-if grep -qx 0x131e /sys/bus/pci/devices/0000:00:1f.3/subsystem_device &&
-   { [ -e /proc/asound/PCH/pcm2c ] || [ -e /proc/asound/sofhdadsp/pcm8c ]; }; then
-    echo "==> Starting speakersafetyd"
+if grep -qx 0x131e /sys/bus/pci/devices/0000:00:1f.3/subsystem_device 2>/dev/null &&
+   { [[ -e /proc/asound/PCH/pcm2c ]] || [[ -e /proc/asound/sofhdadsp/pcm8c ]]; }; then
+    step "starting speakersafetyd"
     systemctl restart speakersafetyd.service
     sleep 2
     systemctl --no-pager --lines=8 status speakersafetyd.service || true
@@ -115,7 +140,7 @@ fi
 echo
 echo "Next, as $user:"
 echo "  systemctl --user restart pipewire wireplumber   # loads the PipeWire/WirePlumber drop-ins"
-case "$pilot" in
+case $pilot in
 filter)
     echo "  # the speaker sink is the default again; streams to it pass the pilot filter:"
     echo "  wpctl status            # \"Speaker protection pilot\" filter, speaker sink default"

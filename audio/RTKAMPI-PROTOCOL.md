@@ -3,7 +3,9 @@
 Reverse-engineered from the Windows Realtek HD Audio driver (`RTKVHD64.sys`,
 hdxsstmsi variant 6.0.9xxx, 2022) and its tuning database `RTAIODAT.DAT`;
 validated against two independent Windows captures (see *Validation*).
-Implemented in `crates/` (`rtaiodat`, `rtkampi`, `hda-bridge`, `rtk`).
+Implemented in `crates/`: the libraries `rtaiodat`, `rtkampi`, `hda-bridge`, `rtam` and
+`rtk-regs`, and the crate `rtk-tool`, whose binary is `rtk` (`cargo run -p rtk-tool -- …`, or
+`cargo install --path crates/rtk-tool`). Every `rtk …` command below is that binary.
 
 Many laptops (MSI 2021+ gaming line, Razer Blade, Tongfang, Huawei, LG, ASUS,
 Clevo) put a Realtek smart amp (RT1305/RT1308/RT1316/RT1318) **behind the HDA

@@ -5,7 +5,8 @@ Stealth GS66 12UHS (ALC274 + RT1316, DAT blob `MSI_131E`), and what we need to r
 This is a clean-room description: algorithm, constants and data layout only. The Ghidra labels are applied by
 `ghidra/ApoSpkProtLabels.java` (addresses use image base 0x180000000).
 
-Bead: `linux-msi-ms16v5-8ep.6`.
+The Linux implementation is the resistance model in speakersafetyd (`src/resistance.rs` of the
+`msi-ms16v5` branch, see `speakersafetyd/README.md`).
 
 ## Summary
 

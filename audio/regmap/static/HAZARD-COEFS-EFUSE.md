@@ -4,11 +4,11 @@ Static analysis only (2026-10-13). Nothing was sent to hardware. Sources:
 
 | tag | source |
 |---|---|
-| WIN-D | Ghidra decompile `~/.cache/claude-scratch/linux-msi-ms16v5/ghidra/co-RTKVHD64/modules/<mod>/<file>.c:<line>` (paths below are relative to `modules/`) |
+| WIN-D | Ghidra decompile export `co-RTKVHD64/modules/<mod>/<file>.c:<line>` (not published) (paths below are relative to `modules/`) |
 | TSV | `regmap/coef-callsites.tsv` (6435 COEF call sites) |
 | STR | `regmap/strings/RTKVHD64.sys.txt` |
-| LNX | `~/src-laptop/linux-upstream/sound/hda/codecs/realtek/{realtek.c,alc269.c}` (the upstream tree is a 3-commit shallow clone, so `git log -S` gives nothing) |
-| EXP | `audio/regmap/bitexp-2026-10-13/results-coef*.jsonl` (the earlier hardware runs, used only to cross-check) |
+| LNX | upstream Linux `sound/hda/codecs/realtek/{realtek.c,alc269.c}` (the upstream tree is a 3-commit shallow clone, so `git log -S` gives nothing) |
+| EXP | the earlier COEF bit experiments on this machine (`audio/REGISTERS.md` §3.1; raw results not published), used only to cross-check |
 
 Provenance labels: **decompiled** (read in WIN-D code), **debug-string** (named by a driver string), **upstream** (Linux code or comment), **inferred** (my reasoning). Confidence: high / medium / low.
 

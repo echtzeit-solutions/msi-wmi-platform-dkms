@@ -1,6 +1,6 @@
 # RTAIODAT census: which SKUs carry EQ / DRC / amp / protection / mic data, and what the EQ curves do
 
-Bead um7.10, 2026-10-15. Static analysis only: no hardware access.
+2026-10-15. Static analysis only: no hardware access.
 
 **Inputs:**
 - `data/RTAIODAT.DAT` (2022, 2332 blobs).
@@ -330,7 +330,7 @@ Applied to the left voicing record. Every tag is relative to `ref` = median resp
 
 - Median −17 dB.
 - Vendors with ≤ −20 dB: Acer 80, Samsung 66, HP 63, ASUS 49, Lenovo 29.
-- The APO voicing sits before the speaker-protection pilot mixer in our design (um7.x). A Linux port of any of these curves must not be applied to the pilot path.
+- The APO voicing sits before the speaker-protection pilot mixer in our design (open: a Linux voicing curve for this machine). A Linux port of any of these curves must not be applied to the pilot path.
 
 ### 4.4 Amp scripts
 
@@ -446,7 +446,7 @@ In 2022: RT1305 84, RT1316 42, RT1308 24, no RT1318/RT1320.
 
 **No EQ curve value changed in any surviving blob (C).**
 
-## 5. Consequences for MS-16V5 voicing (um7)
+## 5. Consequences for MS-16V5 voicing
 
 - There is nothing to port from the DAT for 1462:131e. Windows voicing on this machine is host-side and not stored as SKU data (`HW-EQ.md` §0).
 - A data-driven prior for a Linux curve is the DAT consensus for small laptop speakers:
@@ -475,12 +475,12 @@ In 2022: RT1305 84, RT1316 42, RT1308 24, no RT1318/RT1320.
 
 ```
 cd audio
-./target/debug/rtk --dat data/RTAIODAT-msupdate-6.0.9782.1.DAT census --compare data/RTAIODAT.DAT        # summary
-./target/debug/rtk --dat data/RTAIODAT-msupdate-6.0.9782.1.DAT census --compare data/RTAIODAT.DAT --tsv > regmap/static/dat-census.tsv
-./target/debug/rtk --dat data/RTAIODAT-msupdate-6.0.9782.1.DAT eq Acer_118C
+cargo run -p rtk-tool -- --dat data/RTAIODAT-msupdate-6.0.9782.1.DAT census --compare data/RTAIODAT.DAT        # summary
+cargo run -p rtk-tool -- --dat data/RTAIODAT-msupdate-6.0.9782.1.DAT census --compare data/RTAIODAT.DAT --tsv > regmap/static/dat-census.tsv
+cargo run -p rtk-tool -- --dat data/RTAIODAT-msupdate-6.0.9782.1.DAT eq Acer_118C
 ```
 
-Summaries and helper scripts: `~/.cache/claude-scratch/linux-msi-ms16v5/census/` (`summary-2024.txt`, `summary-2022.txt`, `c2022.tsv`, `dat.py`, `eqdec.py`, `vt.py`, `apo-eq.txt`).
+The DAT files are not in the repository; see `../RTKAMPI-PROTOCOL.md` for where to get them. The one-off helper scripts used alongside `rtk` are not published.
 
 ## 8. TSV columns (`static/dat-census.tsv`)
 

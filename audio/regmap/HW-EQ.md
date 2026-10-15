@@ -1,6 +1,6 @@
 # Hardware EQ / DRC ("voicing") paths in the Windows Realtek stack
 
-Bead um7.7, 2026-10-15. Static analysis only: no register writes, no playback.
+2026-10-15. Static analysis only: no register writes, no playback.
 Binaries: `RTKVHD64.sys` (hdxsstmsi 6.0.9xxx) and `RltkAPOU642.dll`, image bases 0x10000 and 0x180000000.
 Sources: the decompile checkouts `co-RTKVHD64` and `co-RltkAPOU642`, both DATs (`data/RTAIODAT.DAT` 2022, `data/RTAIODAT-msupdate-6.0.9782.1.DAT`), the saved Windows SYSTEM hive, `/sys/firmware/acpi/tables`, and upstream `sound/hda/codecs/realtek/alc269.c`.
 Labels: `audio/ghidra/RtkHwEqLabels.java` (driver) and `audio/ghidra/ApoEqLabels.java` (APO), applied to the Ghidra server repository `firmware-shared` (`/audio`).
@@ -253,7 +253,7 @@ These are parametric values, not coefficients. The APO designs the filters, so t
 
 ### 5.2 RT1316 `0xc200-0xc3a3`
 
-`rtk-regs` `rt1316::eq` and REGS; extends `RT1316-REGISTERS.md` §8 and `hw-eq/REPORT.md`.
+`rtk-regs` `rt1316::eq` and REGS; extends `RT1316-REGISTERS.md` §8 and an earlier unpublished hardware-EQ report.
 
 | Addr | Name | Content | Conf |
 |---|---|---|---|
@@ -268,7 +268,7 @@ These are parametric values, not coefficients. The APO designs the filters, so t
 **Driver path:** `RTKAMPI` op 1/2 writes only, one byte per transaction over the bridge.
 - No commit register.
 - Designed for 48 kHz.
-- `RTKVHD64.sys` has no literal in this range (REPORT.md §2).
+- `RTKVHD64.sys` has no literal in this range.
 - MSI_131E writes none of it.
 
 ## 6. Open questions
@@ -277,14 +277,14 @@ These are parametric values, not coefficients. The APO designs the filters, so t
 2. Exact semantics of `PEQ_CTRL` b15/b11/b10/b4:2, and of idx 0x1d.
 3. Band type 3 and the 32-bit band (types 5/6): filter shape.
    - The 0x80-byte synth images (`HwEq_SynthForRate`) are not decoded.
-4. RT1316 biquad L/R and bank roles, the gain words and the DRC fields (carried over from REPORT.md).
+4. RT1316 biquad L/R and bank roles, the gain words and the DRC fields (carried over from the earlier report).
 5. Which APO class consumes PKEY pid 3 for `EQEX` versus `EQX3/4/5` (the EQTool2..5 mapping is inferred).
 6. The policy bits that gate `EQMODE`/`DRCMODE` come from the `GlobalPolicy` blob. Their MS-16V5 values were not decoded here.
 
 ## 7. Measured on MS-16V5 (2026-10-15, read-only)
 
 Idle, no stream; `SET_COEF_INDEX` + `GET_PROC_COEF` only, index re-selected for every read; RT1316 through
-the kernel regmap (debugfs `registers`). Data and scripts: `regmap/snapshots-2026-10-15/`.
+the kernel regmap (debugfs `registers`). The raw dumps are not published; the values below are the findings.
 
 **ALC274 coefex NIDs** (idx 0..0x9f; all other indices read 0):
 

@@ -12,8 +12,8 @@ alternate analog capture, which carries the RT1316 V/I sense data, had neither.
 | Pass-through capture pipeline, PCM 8 "HDA Alt Analog" | `0001-topology1-hda-generic-*.patch` (SOF v2.2.9, topology1 `HDA_ALT_CAPTURE`) |
 | Built topology | `sof-hda-generic-2ch-altcap.tplg`, installed to `/lib/firmware/updates/intel/sof-tplg/` |
 
-The kernel patches are 0010/0011 of `../rt1316-dkms/dkms/patches/7.0.0/`, from the
-`audio-rt1316` branch of `~/src-laptop/linux-audio`. The codec DAI, the SOF CPU DAI and the
+The kernel patches are 0010/0011 of `../rt1316-dkms/dkms/patches/7.0.0/` (those patch files are
+the source of truth). The codec DAI, the SOF CPU DAI and the
 DAPM routes for the Alt stream were already upstream; only the link and the pipeline were
 missing.
 
@@ -21,6 +21,18 @@ The pipeline has no volume or processing, so the samples and the slot tags in bi
 as on legacy HDA (`../VI-SENSE.md`). Tested: 440 Hz at -30 dBFS reads |Z| L 5.12 / R 4.96 ohm,
 slot tags intact. The V/I data is all zero when the amp sees no signal: with its silence
 detection on (`RT1316 Silence Detect Switch`), or when the speaker sink is muted.
+
+## Installing
+
+`../speakersafetyd/install.sh` installs the prebuilt topology (and `--uninstall` removes it). By
+hand:
+
+```sh
+sudo install -Dm0644 sof-hda-generic-2ch-altcap.tplg /lib/firmware/updates/intel/sof-tplg/sof-hda-generic-2ch-altcap.tplg
+```
+
+It takes effect after a reboot or a reload of the SOF driver. Without the patched kernel (patch
+0011) nothing selects it, so it is inert on other machines.
 
 ## Building the topology
 

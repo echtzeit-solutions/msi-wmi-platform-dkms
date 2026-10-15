@@ -408,6 +408,6 @@ and COEF 0x6b |= 0x18 (Windows only reads 0x6b), and the NID 0x58 depop procedur
 - **Trace.** WPP 0x1d logs every non-quiet verb. ETW 101 logs the first verb of every batch, which covers quiet COEF
   writes by index. WPP messages from the RTKVHD64 GUIDs were mapped to 1078 call sites (`writepaths/wppsites.tsv`).
   69 functions are proven to have run. No jack plug, S3/S4, volume-limit or calibration event is in the capture.
-- **Scratch** (not in the repo): `~/.cache/claude-scratch/linux-msi-ms16v5/writepaths/`. Scripts are `WpDump.java`,
+- **Scratch** (not published). Scripts were `WpDump.java`,
   `WpWpp.java`, `WpScal.java`, `WpReg.java` and `WpDec.java`; the generators are `master.py`, `lit.py`, `mkdoc.py`,
   `mklabels.py` and `skuinv.py`; plus `boot3-etw.txt` and `merged.txt` (WPP markers interleaved with writes).

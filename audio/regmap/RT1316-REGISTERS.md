@@ -6,11 +6,11 @@ Compiled 2026-10-13. Read-only research, no hardware writes. Input for Rust enum
 Updates after compilation (2026-10-13):
 - `c00b` bit 4 is not needed for V/I: the `c091` A/B runs read `c00b` = 0xa7 (bit 4 clear) and both delivered data
   with `c091` = 0x11.
-- Read-only snapshots (`snapshots-2026-10-13/`, idle / digital silence / -30 dBFS tone / after stop / mode switch):
+- Read-only snapshots (idle / digital silence / -30 dBFS tone / after stop / mode switch):
   `c09c` bit 4 **is** readable status (0x61 silent, 0x71 with signal), not a write-only strobe; `c093` bits 2:1 and
   `c0a0` bit 0 are "silent" flags; `cf02` bit 7 is set while a signal plays (so `cf00-cf03` are not plain scratch);
   `c09d` bits 2:0 = power good. `c40d` stayed 0x3a over 90 s at -30 dBFS (temperature unproven).
-- Single-bit write experiments (`bitexp-2026-10-13/`, see `../REGISTERS.md` §3.1) supersede the guesses for `c090`,
+- Single-bit write experiments (see `../REGISTERS.md` §3.1) supersede the guesses for `c090`,
   `c091[3:0]`, `c007/c008`, `c60b`, `c60c`, `c60e` and `c612` below: `c090`/`c091` configure the sense transmit
   slots (not the receive side), `c60e` b2 is a 6 dB output step, `c60c` acts as a limiter threshold, `c612` b4
   enables the playback data path.
@@ -28,15 +28,18 @@ ALC245 `CODEC_TEMP` row (another codec).
 
 ## 0. Sources and conventions
 
+The LIVE, LIVE-1012 and snapshot dumps were taken on the author's machine; the raw captures are not
+published, the values that matter are quoted in the tables.
+
 | Tag | Source |
 |---|---|
-| **LIVE** | `~/.cache/claude-scratch/linux-msi-ms16v5/rt1316-regmap-full.txt`, regmap debugfs, 2026-10-13 14:16: amp power-gated idle (`c09c`=00), Basic mode, `c091`=0x11. Covers `c000-c7b4`, `cf00-cf03`, `d101-d103` (1980 regs, none missing) |
-| **LIVE-1012** | `amp-live.txt` (2026-10-12 21:01, `ampr.py` over the bridge, 4-byte addr / 1-byte data). The only dump that includes `0x2xxx/0x3xxx/0xd00x`. Amp state: after an INIT+PROTECTION replay (`c00b`=bf) |
+| **LIVE** | full regmap debugfs dump, 2026-10-13 14:16: amp power-gated idle (`c09c`=00), Basic mode, `c091`=0x11. Covers `c000-c7b4`, `cf00-cf03`, `d101-d103` (1980 regs, none missing) |
+| **LIVE-1012** | bridge dump (2026-10-12 21:01, read over the ALC274 I2C bridge, 4-byte addr / 1-byte data). The only dump that includes `0x2xxx/0x3xxx/0xd00x`. Amp state: after an INIT+PROTECTION replay (`c00b`=bf) |
 | **COLD** | `audio/data/regdump-2026-10-11-coldboot.txt`: firmware state before any Linux driver write (amp on, `c09c`=61) |
 | **WIN** | MSI_131E RTKAMPI events (INIT, PWON/PWOF, PRON/PROF, BASIC/ADVANCE), confirmed write-for-write by the Windows WPP trace (VI-SENSE.md §7.2) |
-| **SKU** | All RT1316 blobs in both RTAIODAT DATs (188 blob instances: 108 single-amp `0x20`, 80 dual-amp `0x20,0x24`), decoded with `rtk dump`. Aggregate: `regmap/allsku-writes.txt` (20 595 writes) |
+| **SKU** | All RT1316 blobs in both RTAIODAT DATs (188 blob instances: 108 single-amp `0x20`, 80 dual-amp `0x20,0x24`), decoded with `rtk dump` (20 595 writes in all) |
 | **UP** | Upstream Linux 7.0 `sound/soc/codecs/rt1316-sdw.c` (reg_defaults, blind_write, readable/volatile, kcontrols). No git history is available locally (`linux-upstream` is a 3-commit shallow clone) |
-| **OURS** | `rt1316-kernel-e2d/sound/hda/codecs/side-codecs/rt1316_hda.c`, `sound/soc/codecs/rt1316-lib.c`, `include/sound/rt1316.h` |
+| **OURS** | `../rt1316-dkms/dkms/patches/` (`sound/hda/codecs/side-codecs/rt1316_hda.c`, `sound/soc/codecs/rt1316-lib.c`, `include/sound/rt1316.h`) |
 | **SIB** | Sibling drivers: `rt1318.[ch]`, `rt1318-sdw.[ch]` (same `c00x` clock block layout), `rt1308.h`/`rt1308-sdw.c` (older 32-bit-reg amp; SDW maps reg `R` byte `b` to `0xc000 | R<<4 | b`), `rt1305.[ch]` (gain step), `rt1017-sdca-sdw`, `rt71x/72x` (SDW IP regs) |
 | **MEAS** | Measurements in VI-SENSE.md §10, RTKAMPI-PROTOCOL.md (gain), the task brief (2026-10-13) |
 

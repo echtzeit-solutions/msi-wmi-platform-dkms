@@ -17,7 +17,7 @@ Sources and the short names used below:
 |---|---|
 | **LNX** | Linux 7.0 `sound/hda/codecs/realtek/{realtek.c,alc269.c,realtek.h}`. ALC274 goes through the "ALC294 type" (`0x10ec0234/0274/0294`). There is **no** quirk for 1462:131e, so only the generic ALC294 paths run (§1.4) |
 | **WIN-T** | Windows boot trace `winout3/boot3.txt`, plus `rtk etl --raw-bridge RtkAudioTrace-boot3.etl` for the individual bridge COEF verbs |
-| **WIN-D** | Partial Ghidra decompile of RTKVHD64.sys, `~/.cache/claude-scratch/linux-msi-ms16v5/ghidra/co-RTKVHD64/modules/` (VA = Ghidra VA, image base 0x10000) |
+| **WIN-D** | Partial Ghidra decompile export of RTKVHD64.sys, `co-RTKVHD64/modules/` (not published) (VA = Ghidra VA, image base 0x10000) |
 | **DUMP** | Linux idle dump of NID 0x20 COEFs 0x00-0xff, `coef-before.txt` (normal Linux boot, rt1316 side codec loaded); `/proc/asound/card0/codec#0` |
 | **HB** | `audio/crates/hda-bridge` (`layout.rs`, `txn.rs`, `verb.rs`, `bridge.rs`) and `audio/RTKAMPI-PROTOCOL.md`. Terminology below follows HB: slave, reg_hi, reg, wdata_hi/lo, ctrl, rdata_hi/lo, GO, BUSY, start, `Ctrl`, `Width`, `Clock` |
 | **WEB** | Upstream commit 394c97f824fa "ALSA: hda/realtek - Change EAPD to verb control" (Kailang Yang, 2014): <https://android-kvm.googlesource.com/linux/+/394c97f824fa6b62351fe08b722fff2fc5188bfc>. Upstream commit dcd4f0db6141 added ALC234/274/294 to `alc_fill_eapd_coef` (4.5-stable review, <https://lore.kernel.org/patchwork/patch/682445/>, page returned 403 and was not read directly). No public Realtek COEF datasheet was found |
@@ -127,7 +127,7 @@ regmap/static/ALC274-COEF-REACHABLE.md traces every COEF/coefex access RTKVHD64.
 - **LDO power-cycle** (`LdoCtl`, above) is the closest thing to a codec power reset. It is gated off here and has not been tried; whether it powers the logic that holds the 0x0d/0x1a latches is unknown.
 - `RebootToggleHPJD` (ALC700 class) pulses 0x45 b15, 0x6f b6, 0x4a b15 with 10-30 ms delays: a headphone jack-detect reset.
 - **Firmware/flash code** (`Start load ALC5514 firmware`, `Start to erase flash ROM`, `$$$$$$ 552x update firmware`, `Restart firmware!`, 5679 wake-on-voice power) is for companion DSPs (ALC5514/552x/5679) this machine does not have. The ALC274 and RT1316 have no loadable firmware. The driver package ships no firmware blobs (`RTKVHD64.sys`, `hdxsstmsi.inf`, `HDXRT.CAT`, `RTAIODAT.DAT`).
-- **eFuse** on coefex NID 0x5c (`ReadFromEfuse`/`WriteToEfuse`, idx 0x86/0x87/0x8f/0x90, registry `RTKAMPInfo`): see bead bga. One-time programmable; never run the write path.
+- **eFuse** on coefex NID 0x5c (`ReadFromEfuse`/`WriteToEfuse`, idx 0x86/0x87/0x8f/0x90, registry `RTKAMPInfo`): open: what the eFuse holds on this machine; see `static/HAZARD-COEFS-EFUSE.md`. One-time programmable; never run the write path.
 - **Latch recovery observed:** EC reset (power button 15 s) and a BIOS CMOS reset after failed POSTs (RTC reset to 2021-01-01) both restored 0x0d=0x2420 and 0x1a=0x83cb; the full 0x00-0x82 dump then matched `coef-before.txt` except the bridge read-data word 0x2b.
 
 ---

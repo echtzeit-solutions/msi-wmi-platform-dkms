@@ -1,4 +1,4 @@
-# RT1316 V/I sense on Linux: feasibility (gate G4, bead linux-msi-ms16v5-8ep.1)
+# RT1316 V/I sense on Linux: feasibility
 
 Verdict: **works** (§10, 2026-10-13): live V/I on Linux once amp register `0xc091` bit 4 is set.
 Original verdict: feasible with changes, confidence medium (~70%).
@@ -98,13 +98,13 @@ but you **lose the DMIC** while booted that way.
 
 Prerequisites:
 * `sudo apt install alsa-tools` (for `hda-verb`).
-* Run the root steps in pane `herdr w5:p3`.
+* Run the root steps as root (`sudo`).
 * If hw:1,0 is busy: `systemctl --user stop wireplumber pipewire pipewire-pulse`.
 
 ```sh
 D=/dev/snd/hwC1D0
 # 0. amp in Windows mode (writes amp regs)
-audio/target/debug/rtk amp 1462:131e mode advance
+rtk amp 1462:131e mode advance        # or: cargo run -p rtk-tool -- amp …
 # 1. start a capture on the analog BE (no sound by itself)
 arecord -D hw:1,0 -f S32_LE -r 48000 -c 2 -d 20 /tmp/vi.wav &
 sleep 1
@@ -456,10 +456,8 @@ starting, or codec I2S-in setup done by firmware/BIOS on Windows boot paths we d
 
 ## 8. SmartAmp KsProperty interface (RE, 2026-10-12)
 
-Prompted by the service-side RE (`RtkAudUService64.exe`, claude-mem obs. 4871-4873,
-decompiled in an earlier session; its checkout under
-`~/.cache/claude-scratch/linux-msi-ms16v5/ghidra-in/svc1020/` did not survive a reboot and
-was not re-imported here): the service talks to the driver through two custom KsProperty
+Prompted by an earlier RE pass over the service (`RtkAudUService64.exe`, whose decompile
+was not kept and was not re-imported here): the service talks to the driver through two custom KsProperty
 sets, `PROPERTY_CUSTOMIZED_RTKAMP_PARAMS` (write: R0 limits/T0) and
 `PROPERTY_CUSTOMIZED_RTKAMP_STATE` (read: live R0_L/R0_R), via
 `CDriverPropertyClient::KsPropertyOfDevice_KSP_RTK`, plus `PROPERTY_CUSTOMIZED_SwitchOffloadSpk`.
@@ -621,9 +619,9 @@ rotation handling) would narrow it. The APO's
 expected), but that was a silence gate, not a filter, see §10.4: low frequencies pass once the
 chain is awake.
 
-Tools (scratch, `~/.cache/claude-scratch/linux-msi-ms16v5/`): `vi_exp2.py` (capture + redirect),
-`vi_demux.py` (per-window V, I, |Z| at one frequency), `vi_sweep2.py` + `vi_fit.py` (sweep and
-fit), `ampr.py`/`ampw.py` (amp registers over the bridge), `sweep2_s32.wav`.
+Tools: one-off scripts for capture, per-window V/I/|Z| demodulation at one frequency, a sweep
+and fit, and amp register access over the bridge (not published; `rtk` and speakersafetyd's
+`resistance.rs` cover the same ground).
 
 ### 10.3 Driver consequence
 

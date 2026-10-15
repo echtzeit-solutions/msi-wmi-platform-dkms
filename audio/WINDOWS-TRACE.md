@@ -6,7 +6,7 @@ on NID 0x20 (the RT1316 I2C bridge), and (b) when SmartAMP V/I sense
 starts and stops (KSSTATE).
 
 All findings are read-only static analysis. Evidence paths `modules/b000/...`
-are relative to the Ghidra checkout `/tmp/ghidra-mcp-checkout/RTKVHD64.sys-5a25e765/`.
+are relative to a Ghidra decompile export of `RTKVHD64.sys` (not published).
 Addresses are Ghidra VAs (image base 0x10000, so RVA = VA - 0x10000).
 The installed `Windows/System32/drivers/RTKVHD64.sys` has the same SHA-256 as
 the analysed copy (`0422799a…b312a3`).
@@ -164,7 +164,8 @@ Procedure:
 5. `logman stop RtkAudioTrace -ets` (flushes and closes the file).
 6. Disable for later boots: `reg add "HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\RtkAudioTrace" /v Start /t REG_DWORD /d 0 /f`.
 7. Full shutdown: `shutdown /s /t 0`.
-8. On Linux: `/mnt/winaudio/Windows/System32/LogFiles/WMI/RtkAudioTrace.etl`.
+8. On Linux: mount the Windows partition read-only and copy
+   `Windows/System32/LogFiles/WMI/RtkAudioTrace.etl` from it.
 
 Without step 5 the AutoLogger session runs until shutdown, and the last buffers
 are flushed only if shutdown is clean. Step 5 is the reliable way to close the file.

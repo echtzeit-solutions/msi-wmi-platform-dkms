@@ -1,7 +1,7 @@
 # At what rate does the APO's DC-resistance estimator run on the MS-16V5?
 
-Static analysis only: Ghidra checkouts plus `objdump -d` of the two DLLs in
-`~/.cache/claude-scratch/linux-msi-ms16v5/ghidra-in/`. Unless a line says otherwise, it refers to the APO
+Static analysis only: Ghidra checkouts plus `objdump -d` of the two DLLs (taken from a Windows install;
+not published). Unless a line says otherwise, it refers to the APO
 that is actually loaded, **RtkIntU642.dll (live-2026-10-13)**, and paths are relative to
 `ghidra/co-RtkIntU642/modules/`. Addresses use image base 0x180000000.
 

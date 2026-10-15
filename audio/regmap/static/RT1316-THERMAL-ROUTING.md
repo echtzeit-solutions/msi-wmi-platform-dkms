@@ -4,11 +4,11 @@ Date 2026-10-13. Static only: decompile checkouts, string dumps, the vendor DAT 
 drivers, and data already captured in the repo. No hardware was accessed.
 
 Path abbreviations:
-- `KD` = `~/.cache/claude-scratch/linux-msi-ms16v5/ghidra/co-RTKVHD64/modules` (kernel driver, state clean)
-- `APO` = `.../ghidra/co-RltkAPOU642/modules`
+- `KD` = Ghidra decompile export `co-RTKVHD64/modules` (kernel driver, state clean; not published)
+- `APO` = Ghidra decompile export `co-RltkAPOU642/modules` (not published)
 - `INT` = `.../ghidra/co-RtkIntU642/modules` (the live 2026-10-13 DLL)
-- `UP` = `~/src-laptop/linux-upstream/sound/soc/codecs`
-- `AU` = `~/src-laptop/linux-msi-ms16v5/audio`
+- `UP` = upstream Linux `sound/soc/codecs`
+- `AU` = this repository's `audio/`
 - `DAT` = both `AU/data/RTAIODAT.DAT` and `RTAIODAT-msupdate-6.0.9782.1.DAT`, parsed by `tools/ampi.py` in this
   directory. Outputs are `ampi-raw.tsv` (6234 records) and `ampi-raw-msupdate.tsv` (49073 records). The repo's
   `rtk` binary was not used because the permission classifier blocked it, so the parser was rewritten from
@@ -32,7 +32,7 @@ Provenance kinds: **decompiled**, **debug-string**, **sibling** (another Realtek
 | Script op 0x15 "OCP" reads a register taken from the script and stores `<prefix>_OCP` (bit 4 inverted, RT1011 only). No RT1316 script uses it. | `KD/c72/00000000004cbaec.c:546-555` | decompiled | high |
 | `FUN_000bab68` (an SST IPC thread, no static caller) polls RT1011 register `0x152a` (`<<20`) about once a second. The RT1316 is not involved. | `KD/c06/00000000000ba4f8.c:845-853` | decompiled | high |
 | The driver's "Temperature" strings belong to other paths: `IC_Temperature`/`TS_LSB`/`TS_MSB` to the ALC245 codec (§1.3); `*_Temperature_In_OED` and `ReadMaximR0Cal_..._Temperature=%02X` to the Maxim amp / OED path. | `KD/c67/00000000004c1a6c.c:760-773`, `KD/c23/000000000028925c.c:235-640`, `regmap/strings/RTKVHD64.sys.txt:2315,4073,4863,6128` | decompiled + debug-string | high |
-| The candidate registers `c40d` (0x3a), `c408-c409` (02 e1), `c427-c428` (ff 1f) and `c080-c083` (40 2f 3b 02) never change: 643 of 643 captured status snapshots are identical, including 3 min of −12 dBFS pink noise and PROTECTION_ON. `poll-temp.txt` shows 90 s of 1 Hz polling, also constant. So nothing supports a live die-temperature register in `c000-c7b4`. | `AU/regmap/bitexp-2026-10-13/*.jsonl`, `AU/regmap/loudtest-2026-10-13/*.json`, `AU/regmap/snapshots-2026-10-13/poll-temp.txt` | measured | medium-high (a value that never moves could still be a sensor that updates only near its trip point) |
+| The candidate registers `c40d` (0x3a), `c408-c409` (02 e1), `c427-c428` (ff 1f) and `c080-c083` (40 2f 3b 02) never change: 643 of 643 captured status snapshots are identical, including 3 min of −12 dBFS pink noise and PROTECTION_ON. `poll-temp.txt` shows 90 s of 1 Hz polling, also constant. So nothing supports a live die-temperature register in `c000-c7b4`. | bit experiments, loud tests and 90 s temperature poll on this machine (`AU/REGISTERS.md` §3.1; raw captures not published) | measured | medium-high (a value that never moves could still be a sensor that updates only near its trip point) |
 | Siblings: RT1318 `STP_TEMP_L 0xdb00` and the RT1320 `temperature_l/r_calib` T0 properties belong to on-chip DSP protection. RT1316 has no `0xdbxx` writes in any DAT and no such code upstream. The RT1011 `A_TEMP_SEN 0x0316` / `SPK_TEMP_PROTECT_* 0x050c-0x0517` are a 16-bit register map for a different chip. | `UP/rt1318.h:64`, `UP/rt1320-sdw.c:1904,3437-3440,3512`, `UP/rt1011.h:65,91-99` | sibling | high (that these do not transfer to RT1316) |
 
 **Answer:** neither the RT1316 nor anything Windows does reads a die temperature from it. Any thermal

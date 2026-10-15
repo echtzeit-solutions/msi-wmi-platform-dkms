@@ -40,9 +40,8 @@ the patch series from `dkms/patches/7.0.0/` against Ubuntu's `linux-source-7.0.0
 17. `ALSA: hda: rt1316: add a switch for the amplifier's pilot tone`: the amp's own
    17.578 Hz pilot (the vendor's PROTECTION_ON), for a protection daemon.
 
-The series is maintained as commits on the `audio-rt1316` branch of
-`~/src-laptop/linux-audio` (a worktree of the mainline clone) and exported with
-`git format-patch`; patch 0007 differs between 7.0 and 7.3 (its table entries).
+The patch files in `dkms/patches/` are the source of truth for the series (generated with
+`git format-patch`); patch 0007 differs between 7.0 and 7.3 (its table entries).
 
 Eight modules land in `/updates/dkms`: `snd-hda-codec-realtek-lib`,
 `snd-hda-codec-alc269`, `snd-soc-rt1316-lib`, `snd-hda-scodec-rt1316`,
@@ -54,13 +53,25 @@ gains a field, so other Intel SOF machine drivers would fail their symbol
 version checks against them. That is fine on the MS-16V5, whose only machine
 driver (`skl_hda_dsp_generic`) is rebuilt with them.
 
+## Install (Ubuntu, 7.0.0-N-generic kernels only)
+
+The package builds from Ubuntu's `linux-source-7.0.0` tarball and checks that its ABI
+matches the kernel, so it supports exactly that: Ubuntu with a `7.0.0-N-generic` kernel.
+The installer refuses anything else up front; for other distributions see below.
+
 ```sh
-sudo apt install linux-source-7.0.0 dkms
-sudo ./install-dkms.sh            # build + install for the newest 7.0.0 kernel
-sudo ./install-dkms.sh remove
+sudo apt install linux-source-7.0.0 dkms linux-headers-$(uname -r)
+sudo ./install-dkms.sh                  # build + install for the newest 7.0.0-N-generic kernel
+sudo ./install-dkms.sh 7.0.0-34-generic # or for a given one
+sudo ./install-dkms.sh --uninstall
 ```
 
-`AUTOINSTALL` is off until the verification ladder (bead E2f) has passed.
+With Secure Boot on, the DKMS signing key must be enrolled (`mokutil --import`), or the
+modules are rejected at load time.
+
+`AUTOINSTALL` is off: the hardware verification is not finished (still open: hibernate/S4
+resume and a full comparison of the driver's regmap with `rtk probe --regdump`). Until it is,
+rerun `install-dkms.sh` after each kernel update.
 
 ## What the driver does
 
@@ -103,6 +114,47 @@ sudo ./install-dkms.sh remove
 The driver needs no tuning file. Its INIT, power, mode and sense tables are named
 register writes (`rt1316_init_seq`, `rt1316_sense_tx_seq`), with the names and the
 provenance from `../crates/rtk-regs` (`rt1316::seq` is the same table in Rust, and
-`cargo test -p rtk-tool named_sequences` checks it against the vendor DAT). Earlier
+`RTAIODAT=$PWD/data/RTAIODAT.DAT cargo test -p rtk-tool named_sequences -- --ignored` checks it
+against the vendor DAT). Earlier
 versions loaded `realtek/rt1316-hda-<ssid>.bin`; an installed copy is now ignored and
 can be removed.
+
+## Other distros / other machines with an RT13xx behind the HDA codec
+
+The driver itself is not tied to Ubuntu or to this laptop. The I2C bridge helpers (patch
+0002), the RT1316 side codec (0004, 0005, 0006, 0008, 0012-0017) and the `hdac_hda` fix
+(0001) are chip-generic; only the quirk (0007) and the SOF V/I capture plumbing (0009-0011,
+matched by SSID/DMI) name the MS-16V5.
+
+**On another distribution:** apply `dkms/patches/7.0.0/*.patch` to your kernel tree (`git am`
+on a 7.0 tree; newer trees may need small fix-ups, 0007's table context first) and build the
+sound modules as usual, or adapt `dkms/build.sh` and `dkms/Kbuild.modules` to your distro's
+kernel source package. The DKMS package here will not do it for you.
+
+**Is your machine affected?** It has a Realtek HDA codec with a Realtek smart amp
+(RT1305/1308/1316/1318) on the codec's internal I2C master: not in ACPI, not on SoundWire, and
+Linux leaves it at firmware defaults (often: quiet or thin speakers, or no speaker
+protection). To check:
+
+1. The codec and its subsystem ID (SSID):
+   `grep -E "^Codec|Subsystem Id" /proc/asound/card*/codec#*`.
+2. Whether Realtek's Windows tuning database has an amp script for that SSID (needs
+   `RTAIODAT.DAT`, see `../RTKAMPI-PROTOCOL.md`): `rtk inventory --filter <vendor>` or
+   `rtk dump <ssid>` (read-only, file only).
+3. Whether the amp answers: `sudo rtk probe` identifies the codec and its bridge layout
+   (read-only); `sudo rtk probe --scan` (add `--amp 0x1316` if the DAT has no entry) reads the
+   amp ID registers through the bridge. It writes bridge COEFs and restores them, and refuses
+   while a kernel driver is bound to an amp. It needs the codec's hwdep node
+   (`/dev/snd/hwC*D*`, `CONFIG_SND_HDA_HWDEP`).
+
+**Trying the driver:** if the amp is an RT1316 at 7-bit address 0x10 on an ALC274-family
+bridge, the patched kernel can bind it without a new quirk via the board model:
+`snd_hda_intel.model=alc274-msi-rt1316` on legacy HDA, or
+`snd_sof_intel_hda_generic.hda_model=alc274-msi-rt1316` under SOF. Other amp addresses, two
+amps, or other RT13xx chips need a quirk entry of their own. Keep the amp in Basic mode and
+the interlock on (the defaults) until speaker protection runs for your speakers.
+
+**Please report** (issue or mail to the author): the codec name and vendor ID, the SSID, the
+DMI product name, the output of `rtk probe --scan --json` and of `rtk dump <ssid>` (the amp
+script, if any), whether the model override bound the amp (`dmesg | grep -i rt1316`), and your
+distribution and kernel version.

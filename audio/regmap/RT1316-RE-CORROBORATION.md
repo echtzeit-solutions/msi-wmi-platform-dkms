@@ -24,10 +24,9 @@ Sources searched:
 | Upstream Linux | `linux-upstream/sound/soc/codecs/rt13{08,16,18,20}*`, `sdw_utils/soc_sdw_rt_amp_coeff_tables.h` |
 | Web | The datasheet and driver search is detailed in §4 |
 
-Scratch outputs are in `~/.cache/claude-scratch/linux-msi-ms16v5/{re-corrob,dat-ops}/`, not in the repo. DAT tooling:
-`dat-ops/ampdump` is a small bin on the repo's `rtaiodat`/`rtkampi` crates that walks every RTKAMPI section. `rtk dump` cannot
-reach blobs that have trailing-space names, duplicate names or no SSID. The aggregator scripts are `dat-ops/{ops,regs,allregs}.py`.
-`regmap/allsku-writes.txt`, cited by `RT1316-REGISTERS.md`, does not exist in the tree.
+Scratch outputs are not published. DAT tooling:
+`ampdump` was a small one-off bin on the repo's `rtaiodat`/`rtkampi` crates that walks every RTKAMPI section. `rtk dump` cannot
+reach blobs that have trailing-space names, duplicate names or no SSID. Its output was aggregated with small one-off scripts (not published).
 
 ## 0. Headline results
 
@@ -192,8 +191,8 @@ The port method is recorded in every RtkIntU642 plate:
 
 Functions that could not be matched safely were left unnamed: SEP_Init, SEP_ProcessBlock(V2), APGG_Process, APGG_SetParams.
 
-Helper scripts (not in the repo; in `~/ghidra_scripts`): `ImmScan2.java` (immediate scan), `FnSigDump.java` (function hashes),
-`VerifyLbl.java`. Alignment: `~/.cache/claude-scratch/linux-msi-ms16v5/re-corrob/align.py`.
+Helper scripts (one-off Ghidra scripts and an alignment script, not published): immediate scan, function hashes,
+label verification.
 
 ## 6. Suggested follow-ups
 

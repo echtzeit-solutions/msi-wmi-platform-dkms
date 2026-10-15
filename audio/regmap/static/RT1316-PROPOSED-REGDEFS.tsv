@@ -1,5 +1,5 @@
 addr	name	bits	meaning	provenance	confidence	evidence
-0xc082	STATUS_C082.PROT_ACTIVE	7	reads 1 while c00b b3 (PROTECTION_ON clock enable) is set; status, read-only	measured+inferred	medium	audio/regmap/bitexp-2026-10-13/results.jsonl variants c00b=af/bf (c082=bb) vs c00b=b7, base a7 (c082=3b)
+0xc082	STATUS_C082.PROT_ACTIVE	7	reads 1 while c00b b3 (PROTECTION_ON clock enable) is set; status, read-only	measured+inferred	medium	bit experiments (REGISTERS.md §3.1, raw data not published): c00b=af/bf (c082=bb) vs c00b=b7, base a7 (c082=3b)
 0xc080	STATUS_C080	7:0	constant 0x40 in every captured state; candidate status/ADC readback	measured	low	bitexp/loudtest status_playing (643 samples); RT1316-REGISTERS.md:181
 0xc081	STATUS_C081	7:0	constant 0x2f	measured	low	same
 0xc083	STATUS_C083	7:0	constant 0x02	measured	low	same
@@ -11,7 +11,7 @@ addr	name	bits	meaning	provenance	confidence	evidence
 0xc408	MEAS_C408	7:0	high byte of 16-bit 0x02e1, constant under load	measured	low	poll-temp.txt; bitexp status
 0xc409	MEAS_C409	7:0	low byte of 0x02e1	measured	low	same
 0xc40b	MEAS_C40B	7:0	0x01	measured	low	RT1316-REGISTERS.md:257
-0xc40d	MEAS_C40D (rename from temp candidate)	7:0	0x3a constant over 90 s polling, 3 min pink noise and PROTECTION_ON; no source reads it; do NOT call it a temperature	measured+decompiled(negative)	medium	snapshots-2026-10-13/poll-temp.txt; no read in RTKVHD64/APO/DAT
+0xc40d	MEAS_C40D (rename from temp candidate)	7:0	0x3a constant over 90 s polling, 3 min pink noise and PROTECTION_ON; no source reads it; do NOT call it a temperature	measured+decompiled(negative)	medium	90 s temperature poll (raw data not published); no read in RTKVHD64/APO/DAT
 0xc428	MEAS_C427_LO	7:0	second byte of c427-c428 (0x1f); upstream marks volatile	sibling(own-chip SDW)+measured	medium	linux-upstream rt1316-sdw.c:174
 0xc002	CLK_C002	7:0	upstream default 0x00; never written by vendor; untested by sweep	sibling(own-chip SDW)	low	rt1316-sdw.c:26
 0xc00c	CLK_C00C	7:0	upstream default 0x00; untested	sibling(own-chip SDW)	low	rt1316-sdw.c:36

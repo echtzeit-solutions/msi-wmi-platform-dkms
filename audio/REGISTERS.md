@@ -12,9 +12,11 @@ Detailed research notes, with every claim sourced: `regmap/RT1316-REGISTERS.md`,
 its chokepoint (`Hda_TransferVerbs`, `Hda_CoefUpdate`/`CoefExUpdate`, `RtkI2C_Write`, `RtkAmp_AmpWrite`) back
 to its roots, with triggers and per-SKU gates. All verbs, COEFs and RT1316 writes in the Windows boot
 trace map to a path, so the command inventory for this SKU is complete,
-`regmap/ALC274-COEF-VERBS.md`, `regmap/RTKVHD64-NAMES.md`. Raw read-only amp snapshots:
-`regmap/snapshots-2026-10-13/`. Single-bit write experiments (approved, every write restored):
-`regmap/bitexp-2026-10-13/` (§3.1). Where those notes and the crate differ, the crate is current.
+`regmap/ALC274-COEF-VERBS.md`, `regmap/RTKVHD64-NAMES.md`. The findings below come from read-only
+amp snapshots (idle, digital silence, −30 dBFS tone, after stop, Basic/Advance switch) and from
+single-bit write experiments on this machine (every write restored, §3.1); the raw captures are not
+published, the results are stated here and in the crate. Where those notes and the crate differ, the
+crate is current.
 
 ## 1. Provenance
 
@@ -48,7 +50,7 @@ protocol mostly do, and are tagged accordingly.
 rtk regs list rt1316                      # map with confidence + sources per register/field
 rtk regs list alc274 --upstreamable       # mark claims that rest on decompiled code only
 rtk regs list rt1316 --min confirmed --json
-rtk regs annotate rt1316 regmap/snapshots-2026-10-13/c-tone.txt   # decode a dump field by field
+rtk regs annotate rt1316 regmap-dump.txt   # decode a debugfs regmap dump field by field
 rtk regs annotate alc274 coef-dump.txt    # `idx value` COEF dumps work too
 ```
 
@@ -81,7 +83,7 @@ Method: change one register value while nothing plays, play a 3 s stereo stimulu
 right 1.5 kHz, −30 dBFS, amp gain lowered by 17.6 dB), capture the V/I stream and read the
 status registers mid-playback, then restore and read back. The V and I sense of each speaker
 show what reaches the speaker (drive level, which channel) and what the transmit side does.
-Results are in `regmap/bitexp-2026-10-13/results.jsonl`. The routing is L → left speaker,
+The table below states the results (raw captures not published). The routing is L → left speaker,
 R → right, with no crosstalk.
 
 | Register | Measured effect |
@@ -109,7 +111,7 @@ R → right, with no crosstalk.
 | `c09a` | Sense transmit mapping: b2 swaps the two sense channels, b1:0 = I-only (I in all slots at double rate) |
 | `c0b0` | Sense test modes: b2:0 = I-only at double rate, b6:4 = real +45 dB on V; upstream SoundWire's `0x77` lives here. Keep 0 |
 | `c60f` | **Output gain steps**: b2 = +3 dB, b3 = +6 dB |
-| Loud tests | 1 kHz tone −30 → −3 dBFS in 3 dB steps at Basic gain: V and I rise in exact 3.0 dB steps, \|Z\| constant (no limiting). With `c00b` b3 set (PROTECTION_ON) the same steps differ by < 0.1 dB. 3 min −12 dBFS pink noise warmed the coils < 1 K; `c40d`, `c408`/`c409`, `c427`/`c428`, `c080`–`c083`, `c400`–`c40b`, `c09e`/`c09f`, `c0a1` stayed constant throughout (`regmap/loudtest-2026-10-13/`) |
+| Loud tests | 1 kHz tone −30 → −3 dBFS in 3 dB steps at Basic gain: V and I rise in exact 3.0 dB steps, \|Z\| constant (no limiting). With `c00b` b3 set (PROTECTION_ON) the same steps differ by < 0.1 dB. 3 min −12 dBFS pink noise warmed the coils < 1 K; `c40d`, `c408`/`c409`, `c427`/`c428`, `c080`–`c083`, `c400`–`c40b`, `c09e`/`c09f`, `c0a1` stayed constant throughout |
 | No visible effect | `c014`–`c017`, `c021`, `c024`, `c030`, `c032`, `c050`–`c055`, `c060`, `c073`, `c094`, `c102`, `c106`, `c200`–`c202` (EQ off), `c606`–`c613` except `c60b`/`c60c`/`c60e`/`c60f`/`c612`, `c617` (`rt1316::NO_VISIBLE_EFFECT`) |
 | `c012`/`c013` | 0.375 dB/code confirmed on the speaker voltage (239 → 216 → 192: −8.6 / −17.6 dB) |
 
@@ -242,9 +244,10 @@ DAT.
 3. **On-chip measurement registers**: none of the candidates changed in any state measured
    (see the loud-test row in §3.1), so the chip probably exposes no live temperature/PVDD reading
    in `c000`–`c7b4`, or only under thermal load. A battery run for PVDD is still untried.
-4. **COEF 0x10 bit 14's exact gate**, and the meaning of COEF 0x6e. Needs the UEFI-state boot
-   from `RUNBOOK-vi-coef.md` B.
-5. **V-to-I timing within a tag group** (bead 8ep.15).
+4. **COEF 0x10 bit 14's exact gate**, and the meaning of COEF 0x6e. Needs a boot that keeps the
+   UEFI firmware's codec state and reads it before any Linux driver touches the codec.
+5. **V-to-I timing within a tag group**: whether V and I of one tag group are sampled at the
+   same instant (it limits the impedance fit, see `VI-SENSE.md`).
 6. The absolute 0 dB point of the gain code; `c7xx` analog blocks; EQ/DRC control bytes, which
    are unused here.
 
