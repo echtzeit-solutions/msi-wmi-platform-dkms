@@ -3,7 +3,7 @@
 Bead um7.7, 2026-10-15. Static analysis only: no register writes, no playback.
 Binaries: `RTKVHD64.sys` (hdxsstmsi 6.0.9xxx) and `RltkAPOU642.dll`, image bases 0x10000 and 0x180000000.
 Sources: the decompile checkouts `co-RTKVHD64` and `co-RltkAPOU642`, both DATs (`data/RTAIODAT.DAT` 2022, `data/RTAIODAT-msupdate-6.0.9782.1.DAT`), the saved Windows SYSTEM hive, `/sys/firmware/acpi/tables`, and upstream `sound/hda/codecs/realtek/alc269.c`.
-Labels: `audio/ghidra/RtkHwEqLabels.java` (driver) and `audio/ghidra/ApoEqLabels.java` (APO), applied to `~/src-laptop/ms16v5-audio-re`.
+Labels: `audio/ghidra/RtkHwEqLabels.java` (driver) and `audio/ghidra/ApoEqLabels.java` (APO), applied to the Ghidra server repository `firmware-shared` (`/audio`).
 Register defs: `rtk-regs` `alc274::proc_eq` and `rt1316::eq`.
 
 Tags:

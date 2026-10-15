@@ -2,7 +2,7 @@
 
 Written 2026-10-13. Read-only reverse engineering; no hardware access. This file checks the measured facts in
 `../REGISTERS.md` §3.1 and `crates/rtk-regs/src/rt1316.rs` against the following sources:
-- the Realtek Windows binaries in the Ghidra project `ms16v5-audio-re`;
+- the Realtek Windows binaries in the Ghidra server repository `firmware-shared`, folder `/audio`;
 - both RTAIODAT DATs;
 - public sources.
 

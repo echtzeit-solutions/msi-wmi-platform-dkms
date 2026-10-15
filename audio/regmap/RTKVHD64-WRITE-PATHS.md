@@ -1,6 +1,6 @@
 # RTKVHD64.sys 6.0.9334.1: hardware-write chokepoints, call paths and write inventory
 
-Read-only research on the Ghidra program `/RTKVHD64.sys` (project `ms16v5-audio-re`, image base 0x10000,
+Read-only research on the Ghidra program `/audio/RTKVHD64.sys` (Ghidra server repository `firmware-shared`, image base 0x10000,
 addresses as Ghidra shows them). Nothing was written to hardware. Companion files:
 
 - `RTKVHD64-WRITE-PATHS.tsv`: one row per function that can reach a hardware write (2552 rows). Columns:
