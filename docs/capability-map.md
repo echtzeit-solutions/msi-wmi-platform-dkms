@@ -1,13 +1,21 @@
-# Capability map — MSI Stealth GS66 12UHS (MS-16V5, EC 16V5EMS1.10F)
+# Capability map — MSI Stealth GS66 12UHS (MS-16V5)
 
-Data sources: live DSDT (`re/DSDT.dsl`), sysfs/WMI enumeration, EC firmware RE (`re/E16V5_MAIN_EC.bin`).
+Measured on BIOS `E16V5IMS.10F`, EC firmware `16V5EMS1.108`.
+
+Data sources: the live DSDT, sysfs/WMI enumeration, and RE of the EC firmware image. The DSDT
+and EC firmware dumps are local working files and are not in this repo (firmware is not
+redistributable). To reproduce the DSDT on your own machine:
+`sudo acpidump -b && iasl -d dsdt.dat` (from `acpica-tools`); line numbers below
+(`DSDT:NNNNN`) refer to that disassembly on BIOS `E16V5IMS.10F` and will differ on others.
 
 ## Decision gate → WMI-first (resolved)
 The MSI WMI device (`_WDG` @ DSDT:84251) exposes its **own `EmbeddedControl` region**
 (DSDT:84267) with byte fields `TD28`, `TD33`, `TD68`, `TD80`, `TDA0`, `TDB7`, … i.e. **generic
 per-offset access to the entire EC RAM**. Method GUIDs are the classic MSI set
-`ABBC0F6{A,B,D,E}-8EA1-11D1-00A0-C90629100000` (methods AK/AL/AJ/AM = WMI read / write / access),
-which `msi-wmi-platform` binds via `05901221-D566-11D1-B2F0-00A0C9062910`.
+`ABBC0F6{A,B,D,E}-8EA1-11D1-00A0-C90629100000` (methods AK/AL/AJ/AM = WMI read / write / access);
+`msi-wmi-platform` binds the method interface `ABBC0F6E-8EA1-11D1-00A0-C90629100000`
+(`MSI_ACPI`). The other GUID in `_WDG`, `05901221-D566-11D1-B2F0-00A0C9062910`, is only the
+generic Binary-MOF descriptor blob handled by `wmi-bmof`, not a method interface.
 
 **Conclusion:** WMI can read/write *any* EC register → the driver can implement fan control,
 cooler boost, charge thresholds, profiles, etc. purely over WMI (clean, upstreamable). Raw
@@ -78,16 +86,16 @@ battery (`Batt_In/Out`,`BATT_OFF`,`BattThrottleST`), lid/mute/camera, USB-PD/UCS
 Processing UCSI Cmd …`), and a built-in EC debug monitor (`<01>IDATA <02>ECRAM <03>GPIO
 <04>KBC <05>ESB`).
 
-## Host tooling / constraints (verified)
-- Kernel 7.0.0-22; headers present. `acpi_call` (MOK-signed) + `ec_sys write_support=1` loaded.
-- Secure Boot **enabled** but shim validation disabled; DKMS signs modules with enrolled MOK
-  (`/var/lib/shim-signed/mok/MOK.der`) → **we can sign our driver the same way**.
-- `msi_wmi_platform` in-tree currently exposes only `fan1..4_input` (RPM) via hwmon.
+## Host tooling used for the live checks
+- `acpi_call` to call the WMI/ACPI methods directly, and `ec_sys write_support=1` for raw EC
+  reads and write→diff→restore probing (`/sys/kernel/debug/ec/ec0/io`).
+- Secure Boot works: DKMS signs the module with the enrolled MOK key.
+- For comparison: the mainline (in-tree) `msi_wmi_platform` exposes only `fan1..4_input` (RPM).
 
 ## Open items for RE / next
 - ✅ Map fan RPM/duty/curve + cooler-boost + charge-threshold EC offsets — done (see
   `ec-register-map.md`, live-validated).
 - ✅ Reverse **MSI Center (Windows)** — done: `Set_Data(idx,val)`=raw EC write; presence via
   `Get_Device(0x01)`; manifest census decrypted; architecture in `msi-center-architecture.md`.
-- Remaining (low-value): Ghidra pass on native `API_Kernel.dll` to confirm the command-frame →
+- Remaining (low value): Ghidra pass on native `API_Kernel.dll` to confirm the command-frame →
   EC-register mapping (values already validated on hardware).

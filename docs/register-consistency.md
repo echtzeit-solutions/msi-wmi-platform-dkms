@@ -1,15 +1,20 @@
 # Cross-project EC register consistency (MS-16V5)
 
-**Board:** MSI Stealth GS66 12UHS · MS-16V5 · EC `16V5EMS1.107/.108/.10F`
+**Board:** MSI Stealth GS66 12UHS · MS-16V5 · EC firmware `16V5EMS1.107`/`.108` (ours: `.108`,
+BIOS `E16V5IMS.10F`)
 
 A sanity check: extract each project's EC register/encoding map and cross-compare, to surface
 either **our gaps** or **bugs in their mappings**. Authoritative column = **Ours**, which is
 live write→diff→restore validated (`ec-register-map.md`).
 
-Sources: **Ours** `ec-register-map.md` · **msi-ec** `../../msi-ec/msi-ec.c` CONF29 (`:2404`–`:2493`,
-FW list `:2397`) · **MCC** MControlCenter raw map `../../MControlCenter/src/operate.cpp:27`–`:90`
-(its `helper/msi-ec.cpp` just delegates to the msi-ec driver; the raw map is its own fallback) ·
-**isw** `../../isw/etc/isw.conf` `[MSI_ADDRESS_DEFAULT]` · **MSI-Center** RE'd `Set_Data(idx)` selectors.
+Sources: **Ours** `ec-register-map.md` ·
+**msi-ec** ([BeardOverflow/msi-ec](https://github.com/BeardOverflow/msi-ec)) `msi-ec.c`, config
+`CONF29` and its firmware list ·
+**MCC** ([dmitry-s93/MControlCenter](https://github.com/dmitry-s93/MControlCenter)) raw register
+map in `src/operate.cpp` (its `helper/msi-ec.cpp` just delegates to the msi-ec driver; the raw map
+is its own fallback) ·
+**isw** ([YoyPa/isw](https://github.com/YoyPa/isw)) `etc/isw.conf` section `[MSI_ADDRESS_DEFAULT]` ·
+**MSI-Center** RE'd `Set_Data(idx)` selectors.
 
 ## Per-register matrix
 | Reg | Feature | Ours | msi-ec | MCC | isw | MSI-Center | Agree |

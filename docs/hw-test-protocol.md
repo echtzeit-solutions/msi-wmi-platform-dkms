@@ -12,14 +12,16 @@ Fill in the **Results** table at the bottom as you go.
 
 ## 0. Setup
 ```sh
-# Load the driver under test (dev build) and the EC-inspection helper.
-cd linux-msi-ms16v5/msi-wmi-platform
-sudo rmmod msi_wmi_platform 2>/dev/null; sudo insmod ./msi-wmi-platform.ko
+# Install the driver under test through DKMS (run the repo's install.sh from the
+# top of your checkout), then reload it so the new build is the one bound.
+sudo ./install.sh wmi
+sudo modprobe -r msi_wmi_platform; sudo modprobe msi_wmi_platform
+modinfo -n msi_wmi_platform           # should point into updates/dkms
 dmesg | tail -5                       # probe OK? note the Get_Device presence bitmap line
 
 # EC read helper (objective check). Root; ec_sys must be loaded (modprobe ec_sys).
 ec() { sudo python3 -c "print('0x%02X'%open('/sys/kernel/debug/ec/ec0/io','rb').read()[$1])"; }
-# Full annotated view any time:  sudo python3 msi-16v5/re/ecmon.py
+# Full EC dump any time:  sudo xxd /sys/kernel/debug/ec/ec0/io
 
 L=/sys/class/leds
 ```
@@ -123,8 +125,9 @@ SE=$(find /sys/kernel/debug -name set_ec 2>/dev/null); echo "set_ec: $SE"
 ---
 
 ## Results
-Objective (EC-register) column filled by `sweep.sh` on MS-16V5, 2026-07-08, dev build
-srcversion `B2440AE31F2C553499301CB` (all four LEDs + `camera_power` present at probe).
+Objective (EC-register) column filled by a scripted sweep on MS-16V5 (BIOS `E16V5IMS.10F`,
+EC `16V5EMS1.108`), 2026-07-08, with the driver at patch 0013 (all four LEDs + `camera_power`
+present at probe).
 The **Physical effect?** column is left for the operator's eyes.
 
 | # | Feature | EC reg | EC toggles? | Physical effect? | Present on SKU? | Notes |

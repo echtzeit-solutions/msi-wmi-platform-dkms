@@ -1,59 +1,53 @@
-# Authoritative feature catalog — MSI MS-16V5 (WORK IN PROGRESS)
+# Feature catalog — MSI MS-16V5
 
-Goal: the definitive list of features the firmware exposes to query/control, mapped to (a) the
-WMI/EC access primitive, and (b) the Linux kernel interface we'll wire it into. Built by
-cross-referencing three authoritative sources and RE'ing the firmware dispatch.
+The features the firmware exposes to query or control, mapped to (a) the WMI/EC access
+primitive and (b) the Linux interface that carries it. Built by cross-referencing the DSDT,
+msi-ec, MSI Center RE and the EC firmware dispatch. Measured on BIOS `E16V5IMS.10F`, EC firmware
+`16V5EMS1.108`. For the user-facing status of each feature see `hardware-support.md`.
 
-## Host ↔ EC interfaces (how we query anything)
-1. **Standard ACPI EC** (ports 0x62/0x66) — named fields in DSDT (`capability-map.md`).
+## Host ↔ EC interfaces
+1. **Standard ACPI EC** (ports 0x62/0x66) — named fields in the DSDT (`capability-map.md`).
 2. **Generic index/data mailbox = I/O ports 0x360 (index) / 0x361 (data)** — DSDT `WMIO`
    region; `WMRD(addr)->val`, `WMWT(addr,val)`. Exposes the *entire* EC RAM byte-wise.
-3. **WMI method interface** — real GUID is **`ABBC0F6E-8EA1-11D1-00A0-C90629100000`** (`MSI_ACPI`,
-   bound by `msi-wmi-platform`); `05901221-…` is just the generic Binary-MOF blob (wmi-bmof), NOT
-   the method interface (see docs/upstream-state.md). The ACPI-level `WMAM` (EC.SCM0) takes a
-   **32-byte command buffer** `{IPAR selector, BS00..BS31 payload}`; MSI's `MSIWMIACPI2` wraps it
-   as `InvokeWmiMethod(Methods, selector, data[])`.
+3. **WMI method interface** — GUID **`ABBC0F6E-8EA1-11D1-00A0-C90629100000`** (`MSI_ACPI`,
+   bound by `msi-wmi-platform`). `05901221-…` is only the generic Binary-MOF blob (wmi-bmof),
+   not the method interface. The ACPI-level `WMAM` (EC.SCM0) takes a **32-byte command
+   buffer** `{IPAR selector, BS00..BS31 payload}`; MSI's `MSIWMIACPI2` wraps it as
+   `InvokeWmiMethod(Methods, selector, data[])`.
 
-## Authoritative WMI method domains (from MSIWMIACPI2 `Methods` enum — MSI's own names)
-Get/Set pairs for each domain (index in enum):
-`WMI(0/…)`, `EC`, `BIOS`, `SMBUS`, **MasterBattery**, **SlaveBattery**, **Temperature**,
+## WMI method domains (from MSIWMIACPI2 `Methods` enum — MSI's own names)
+Get/Set pairs for each domain:
+`WMI`, `EC`, `BIOS`, `SMBUS`, **MasterBattery**, **SlaveBattery**, **Temperature**,
 **Thermal**, **Fan**, **Device**, **Power**, **Debug**, **AP**, **Data**, **Package**.
-Each domain takes a **selector byte** (2nd arg) + payload — the per-feature sub-commands are
-decoded by the EC firmware (see RE plan). `Debug` and `AP` are not surfaced in the MSI Center UI
-→ hidden-feature candidates.
+Each domain takes a **selector byte** (2nd argument) + payload. `Debug` and `AP` are not
+surfaced in the MSI Center UI.
 
-## Known features so far → EC register → target kernel interface
-| Feature | Access (confirmed) | Kernel interface |
-|---|---|---|
-| Fan RPM (CPU/GPU) | read; RPM=60e6/(((Hi<<8)+Lo)*2*62.5) | hwmon `fanN_input` |
-| CPU/GPU temp | EC 0x68 / 0x80 (`SYST`) | hwmon `tempN_input` |
-| Fan mode (auto/silent/adv) | EC 0xD4 (Set_Fan) | hwmon `pwmN_enable` + platform_profile |
-| Cooler Boost | EC 0x98 bit7 | platform_profile "performance" / attr |
-| Shift/perf mode | EC 0xD2 (`&0xC3;\|0x80\|0x40;+mode`) | **platform_profile** |
-| Super-battery | EC 0xEB (`PSNM`) | platform_profile "low-power" |
-| Battery charge threshold | EC 0xD7 (msi-ec) / Set_MasterBattery | power_supply `charge_control_*` |
-| Fn/Win swap | EC 0xE8 | sysfs attr / keyboard |
-| USB backlight | EC 0xDB | leds |
-| Mic-mute / mute / camera | EC 0x2C / 0x2E | leds / rfkill |
-| Keyboard backlight enable | EC 0xEC.1 (`KBBL`) | leds (per-key RGB is USB-HID, deferred) |
-| Fan curve tables (7-pt) | EC 0x6a/0x72 (CPU), 0x82/0x8a (GPU) — verify | hwmon curve attrs |
+## Features → EC register → Linux interface
+"Driver" = implemented in `msi-wmi-platform` (patch numbers refer to
+`msi-wmi-platform/patches-upstream/`; "base" = the in-review upstream series the driver is
+built on).
 
-## Hidden / not-user-surfaced — hunt plan
-Sources to enumerate features the UI never shows:
-- **`Get_Debug`/`Set_Debug`, `Get_AP`/`Set_AP`** WMI domains — RE their EC dispatch.
-- **EC serial debug monitor** in firmware strings: `<01>IDATA <02>ECRAM <03>GPIO <04>KBC
-  <05>ESB` — a built-in diagnostic console (read/write IDATA/ECRAM/GPIO, KBC, ESB).
-- **EC-RAM fields present in DSDT/firmware but never touched by MSI Center** (diff the used-set
-  vs full map).
-- **Full EC-RAM dump via port 0x360/0x361** and diff across power/thermal states to surface
-  undocumented live values.
-- Undocumented **selector values** in each domain's firmware switch (e.g. extra fan modes,
-  thermal policies, shift-mode levels beyond eco/comfort/turbo).
+| Feature | Access | Linux interface | State |
+|---|---|---|---|
+| Fan RPM (CPU/GPU) | Get_Fan; RPM = 480000 / tach | hwmon `fanN_input` | driver (mainline) |
+| CPU/GPU temp | EC 0x68 / 0x80 (`SYST`) | hwmon `tempN_input` | not exposed |
+| Fan curves (7-pt speed + temp tables) | Get/Set_Fan (speed), Get/Set_Temperature (temp); EC 0x6A/0x72 (CPU), 0x82/0x8A (GPU) | hwmon `pwmN_auto_point*` | driver (base); temp tables restored on resume (0014–0015) |
+| Fan mode (auto/silent/advanced) | EC 0xD4; AP fan-table enable bit | hwmon `pwmN_enable` | driver (base) |
+| Shift / perf mode | EC 0xD2 (`&0xC3 \| 0x80 \| 0x40` + mode) | `platform_profile` | driver (base); re-applied on resume (0002) |
+| Super-battery | EC 0xEB (`PSNM`) | follows the eco shift mode | implicit via `platform_profile` |
+| Battery charge threshold | EC 0xD7 (`percent \| 0x80`) | power_supply `charge_control_end_threshold` | driver (base) |
+| Mic-mute / mute LED | EC 0x2C / 0x2D | leds `platform::micmute` / `platform::mute` | driver (0011) |
+| USB backlight | EC 0xDB (byte) | leds `msi::usb_backlight` | driver (0011) |
+| Keyboard backlight enable | EC 0xEC.1 (`KBBL`) | leds `msi::kbd_backlight` | driver (0011); per-key RGB is the USB-HID KLC (`keyboard-rgb/`) |
+| Webcam power | EC 0x2E.1 (`CAML`) | `camera_power` sysfs attribute | driver (0012), gated on the `Get_Device` webcam bit |
+| Raw EC / WMI access | all Set_* methods | debugfs | driver (base); refused under kernel lockdown (0013) |
+| Cooler Boost | EC 0x98 bit7 | — | not exposed |
+| Fn/Win swap | EC 0xE8 bit4 | — | not exposed |
 
-## AUTHORITATIVE WMI method map — WMAM (extracted from DSDT + live acpi_call verified)
+## The WMAM dispatch (from the DSDT, verified live with acpi_call)
 Path: `\_SB.PC00.LPCB.EC.SCM0.WMAM(Arg0=inst, Arg1=cmd, Arg2=32B buf{IPAR,BS00..BS30})` →
-returns 32B `BFL0{BL00=status, BL01..=data}`. Callable via acpi_call (verified: cmd 3 returns
-EC version "16V5EMS1.108"). It is a **generic EC-RAM access ABI**, not secret per-feature logic:
+returns 32B `BFL0{BL00=status, BL01..=data}`. Callable via acpi_call (cmd 3 returns the EC
+version `16V5EMS1.108`). It is a **generic EC-RAM access ABI**, not secret per-feature logic:
 
 | Arg1 | Function |
 |---|---|
@@ -67,16 +61,16 @@ EC version "16V5EMS1.108"). It is a **generic EC-RAM access ABI**, not secret pe
 | **0x1C** | **write ANY EC addr** (WMWT(IPAR, BS00)) |
 | 0x1D | interface version (BL01=MAJR, BL02=MINR) |
 
-Full extraction: `wmam_dispatch.txt` in the local RE workspace (not shipped in this repo).
-Generic mailbox also at ports 0x360/0x361 (WMRD/WMWT).
+The full extraction was made from a local DSDT dump and is not in this repo; reproduce it with
+`acpidump`/`iasl -d` and read the `WMAM` method under the EC device.
 
-**Consequence:** host-accessible feature surface == the 256-byte EC RAM (IPAR is 8-bit). The
-driver only needs generic read/write-byte (Arg1 0x1B/0x1C) + our register map. No hidden WMI-only
-domains; "hidden" = unused EC bytes (dump all 256) + EC-internal XRAM 0xf000+ (RE-only, mapped).
+**Consequence:** the host-accessible feature surface is the 256-byte EC RAM (IPAR is 8-bit).
+There are no hidden WMI-only domains; "hidden" features are EC bytes nobody uses
+(`ec-ram-map.md`) and EC-internal XRAM 0xF000+ (RE only).
 
-## RE plan to complete this catalog (authoritative)
-1. In Ghidra, find the EC firmware handler for the **0x360/0x361 mailbox** and the **WMAM
-   command buffer** (dispatch on `IPAR`). That switch enumerates every domain+selector.
-2. Enumerate each `Set_X`/`Get_X` selector table → names + EC effects (incl. hidden).
-3. Live-confirm via port 0x360/0x361 (or acpi_call WMI) dumps + diffs (full experimentation ok).
-4. Freeze the catalog; drive the driver's capability list + kernel-interface wiring from it.
+## Not surfaced anywhere yet
+- The `Get_Debug`/`Set_Debug` and `Get_AP`/`Set_AP` selectors beyond the fan-table bit.
+- The EC firmware's serial debug monitor (strings `<01>IDATA <02>ECRAM <03>GPIO <04>KBC
+  <05>ESB`): a built-in diagnostic console.
+- EC-RAM fields present in the DSDT but never touched by MSI Center, e.g. USB power-share at
+  0xBF and keyboard backlight levels at 0xD3 (see `register-consistency.md`).

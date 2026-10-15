@@ -1,12 +1,19 @@
 # Exhaustive host-visible EC RAM map (MS-16V5)
 
-The 256-byte host EC window (ACPI `EmbeddedControl`, offsets 0x00-0xFF). Two provenances:
-- **DSDT** — named ACPI fields from `re/DSDT.dsl` (`EmbeddedControl` region): authoritative, 106 fields.
+The 256-byte host EC window (ACPI `EmbeddedControl`, offsets 0x00-0xFF), measured on BIOS
+`E16V5IMS.10F` / EC firmware `16V5EMS1.108`. Two provenances:
+- **DSDT** — named ACPI fields of the EC's `EmbeddedControl` region: authoritative, 106 fields.
+  The DSDT disassembly is a local dump, not in this repo; reproduce it with
+  `sudo acpidump -b && iasl -d dsdt.dat` (`acpica-tools`) and look for the
+  `OperationRegion (…, EmbeddedControl, …)` fields under the EC device.
 - **RE** — undocumented *control* registers (fan curves, charge, boost, LEDs) reached via WMI
   `Set_Data(idx)` / msi-ec / live diff; NOT exposed as ACPI fields. See `ec-register-map.md`,
   `register-consistency.md`.
 
-> Note: the EC firmware (Ghidra, 8051) accesses this window via `MOVX @DPTR` with runtime-computed
+To dump the live window yourself: `sudo modprobe ec_sys` and read
+`/sys/kernel/debug/ec/ec0/io` (256 bytes).
+
+> Note: the EC firmware (Ghidra, 8051; a local image, not in this repo) accesses this window via `MOVX @DPTR` with runtime-computed
 > addresses, so Ghidra yields no clean per-offset xref map; this table is sourced from the DSDT + RE,
 > which is authoritative for the host-visible window.
 
@@ -81,7 +88,7 @@ The 256-byte host EC window (ACPI `EmbeddedControl`, offsets 0x00-0xFF). Two pro
 | 0x82 | RE | GPU fan-curve TEMP table x7 (0x82..0x88) |
 | 0x8A | RE | GPU fan-curve SPEED table x7 (0x8A..0x90; [0]=idle base %) |
 | 0x98 | RE | Cooler Boost (bit7) |
-| 0xA0 | RE | EC firmware ID string (0xA0..0xBB, e.g. 16V5EMS1.10F) |
+| 0xA0 | RE | EC firmware ID string (0xA0..0xBB, e.g. 16V5EMS1.108) |
 | 0xC9 | RE | fan tach/duty |
 | 0xCB | RE | fan tach/duty |
 | 0xCD | RE | fan tach/duty |

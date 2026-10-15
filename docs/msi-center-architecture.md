@@ -1,7 +1,8 @@
 # How MSI Center (Windows) decides & drives features
 
 Reverse-engineered from MSI Center **2.0.71.0** (decompiled managed DLLs with `ilspycmd`;
-decrypted data manifests). This is the reference that shaped the `msi-wmi-platform` driver's
+decrypted data manifests). The decompiled sources are MSI's code and are not in this repo;
+to reproduce, run `ilspycmd` on the DLLs of your own MSI Center install. This is the reference that shaped the `msi-wmi-platform` driver's
 capability-based design. Companion data + tooling: `../msi-center-manifest/`.
 
 ## The three layers
@@ -47,7 +48,7 @@ per-model table — with `force_control`/`deny_control` overrides for the edges 
 `0xD2` shift/profile · `0xD4` fan mode · `0x98` cooler boost · `0xDB` USB LED · `0xE8` Fn/Win ·
 `0xD1/0xD3` status · `0x2C/0x2E/0x2F` mic-LED/webcam/resume. (Full map + encodings:
 `ec-register-map.md`.) Charge-threshold (`0xD7`) and fan-curve tables (`0x6a/0x72` CPU,
-`0x82/0x8b` GPU) are set through the native engine, not the managed layer; our values are
+`0x82/0x8a` GPU) are set through the native engine, not the managed layer; our values are
 hardware-validated from msi-ec + EC-diff RE.
 
 ## The CDN & the manifest (verdict: no device-specific binary)
@@ -66,4 +67,5 @@ hardware-validated from msi-ec + EC-diff RE.
 ## Bottom line for the driver
 MSI's own architecture validates: **runtime capability probing for presence + generic control over
 uniform selectors + a thin per-family safety/convention table**, with no downloaded manifest or
-per-device blob. This is exactly the `msi-wmi-platform` refactor (see the approved plan).
+per-device blob. This is the design the `msi-wmi-platform` driver implements (patches
+0004–0007 in `msi-wmi-platform/patches-upstream/`).

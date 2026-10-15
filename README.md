@@ -1,107 +1,120 @@
-# Linux enablement for MSI notebooks (msi-wmi-platform)
+# Linux on the MSI Stealth GS66 12UHS (MS-16V5) and the silicon it shares
 
-Capability/feature-based Linux hardware support for MSI notebooks, built on the mainline
-**`msi-wmi-platform`** WMI driver: fan control, performance profiles, battery-charge limiting and a
-suspend/resume fix, plus keyboard-RGB and suspend setup notes.
+Reverse-engineered Linux support for the MSI Stealth GS66 12UHS (board **MS-16V5**), with
+the goal of making the hardware work at least as well as on Windows. Much of it is not
+specific to this laptop. The fan and power control works on modern MSI notebooks in
+general. The keyboard RGB covers the SteelSeries KLC controller used across MSI models. The
+speaker amplifier work covers any Realtek RT13xx amp sitting behind a Realtek HDA codec
+(other laptops and tablets). The suspend fixes apply to Alder Lake-P systems. Each component
+says which machines it applies to and how to tell if yours is affected.
 
-The driver detects features at runtime (like MSI Center): presence via the `Get_Device` bitmap, and
-control (profile/charge/fan curves) via the same heuristic MSI Center uses — an MSI notebook/
-convertible with a modern (WMI v2, Tigerlake+) ABI — so it works **generically across modern MSI
-notebooks**, no per-model table required. **Verified on** the MSI Stealth GS66 12UHS (board MS-16V5,
-EC `16V5EMS1.*` — e.g. 12UHS/12UGS/12UE).
+Verified on the GS66 12UHS (BIOS `E16V5IMS.10F`, EC `16V5EMS1.108`); other 12th-gen GS66
+SKUs (12UGS, 12UE) share the board.
 
 ## What works
 
-| Feature | How | Status |
-|---|---|---|
-| Fan RPM + **fan-curve control** (CPU/GPU) | `msi-wmi-platform` → hwmon `pwmN`/`pwmN_auto_point*` | ✅ |
-| **Performance profiles** (low-power/balanced/…/performance) | `platform_profile` (EC shift-mode) | ✅ |
-| **Battery charge limit** | `power_supply` `charge_control_end_threshold` | ✅ |
-| **Profile kept across suspend** | driver `.resume` re-applies it | ✅ |
-| Keyboard **per-key RGB** | SteelSeries USB-HID → OpenRGB / msi-perkeyrgb | see `keyboard-rgb/` |
-| **Suspend / lid-wake** | s2idle + optional suspend-then-hibernate | see `suspend/` |
-| Webcam, Wi-Fi/BT, trackpad | in-kernel | ✅ out of the box |
-| Audio (speakers), Fingerprint | *planned* | ⏳ later |
+| Area | Component | Applies to | Status |
+|---|---|---|---|
+| Fan RPM, **fan curves**, **performance profiles**, **battery charge limit**, LEDs, webcam power switch | [`msi-wmi-platform/`](msi-wmi-platform/) DKMS driver | modern MSI notebooks (WMI v2) | ✅ (LEDs: verified on MS-16V5 only) |
+| Custom fan curve at boot | [`fan-curve/`](fan-curve/) | any machine running the driver above | ✅ |
+| **Per-key keyboard RGB**, brightness as a `kbd_backlight` LED | [`keyboard-rgb/`](keyboard-rgb/) (`msi-klc`, OpenRGB plugin) | MSI notebooks with a SteelSeries KLC (USB `1038:113a` and relatives) | ✅ |
+| **Speakers** through the RT1316 smart amp, speaker protection | [`audio/`](audio/) | MS-16V5. RT13xx behind a Realtek HDA codec: needs a quirk entry | ⚠ experimental, Ubuntu 7.0 only for now |
+| Suspend, lid wake | in-kernel s2idle, [`suspend/`](suspend/) | | ✅ |
+| **S0ix** (low-power s2idle) | [`suspend/`](suspend/): i915-gmbus, acpi-tad-backport, hpet-halt, klc-usb | Alder Lake-P, Intel AWAC (`ACPI000E`) | ⚠ not reached reliably yet |
+| Webcam, Wi-Fi, Bluetooth, touchpad | in-kernel | | ✅ |
+| Fingerprint reader | | | ⏳ |
 
-## Quick install
+The full matrix, row by row, is in [`docs/hardware-support.md`](docs/hardware-support.md).
 
-Requires a **kernel ≥ 6.15** (the driver uses the `power_supply` extension and
-new `platform_profile` APIs; developed and tested on 7.0.x) plus `dkms` and the
-headers for your running kernel.
+## Install
 
 ```bash
-git clone <this-repo> && cd msi-wmi-platform-dkms
-sudo ./install.sh          # builds + installs the DKMS driver, prints next steps
+git clone https://github.com/echtzeit-solutions/msi-wmi-platform-dkms.git
+cd msi-wmi-platform-dkms
+./install.sh                 # lists the components that apply to this machine
+sudo ./install.sh wmi        # the driver: start here
+sudo ./install.sh fan-curve suspend        # more components, in the order given
+sudo ./install.sh wmi --uninstall          # remove a component
 ```
 
-Then see `fan-curve/`, `keyboard-rgb/` and `suspend/` for the userspace/config bits.
+`./install.sh --help` lists every component. Each component directory also has its own
+`install.sh [--uninstall]` and a README with what it needs:
 
-**Conflicts:** don't run this together with the out-of-tree
-[msi-ec](https://github.com/BeardOverflow/msi-ec) driver — both write the same EC
-registers (shift mode, fan mode) and will fight. Blacklist or remove one of them
-(the in-tree msi-ec built into kernels ≥ 6.4 is charge-thresholds-only and also
-overlaps: pick one owner for the charge limit).
+- **Driver (`wmi`)**: kernel ≥ 6.15 (developed on 7.0.x), `dkms` and the headers of the
+  running kernel. With Secure Boot on, enroll the DKMS signing key (the installer explains how).
+- **Audio and i915-gmbus**: these patch modules that are built from the kernel source, so for
+  now they are packaged for Ubuntu's 7.0 `-generic` kernels (`linux-source-7.0.0`) only.
+  Their READMEs explain how to apply the patches to your own kernel tree on other
+  distributions.
 
-## Trying this on another MSI notebook
+**Conflict:** don't run this together with the out-of-tree
+[msi-ec](https://github.com/BeardOverflow/msi-ec) driver. Both write the same EC registers
+(shift mode, fan mode) and fight over them. The in-tree msi-ec (kernel ≥ 6.4) only sets
+charge thresholds, but that overlaps too: pick one owner for the charge limit.
 
-The driver enables control features on any modern MSI notebook via the same
-heuristic MSI Center uses — your model does **not** need to be listed. Verified
-so far only on the MS-16V5; on other boards the sensors are safe, and a wrong
-heuristic hit typically means a control that silently no-ops. If anything
-misbehaves:
+## Trying this on another machine
 
-- fan control: `echo 2 | sudo tee /sys/class/hwmon/hwmonX/pwm1_enable` puts the
-  EC back in auto mode and restores the factory curve; unloading the module
-  (`sudo modprobe -r msi_wmi_platform`) does the same.
-- keep the sensors but veto all control: reload with
-  `modprobe msi_wmi_platform disable_control=1` (make it stick via a
-  `modprobe.d` options line).
-- worst case: uninstall (below) — the in-tree read-only driver takes over.
+Your model does **not** need to be listed. The driver enables control features with the
+same heuristic MSI Center uses. On other boards the sensors are safe, and a wrong
+heuristic hit typically means a control that silently does nothing. If anything misbehaves:
 
-Please report success or failure either way (open an issue) with:
-board name (`cat /sys/class/dmi/id/board_name`), the `dmesg | grep msi_wmi`
-lines (they include the EC firmware ID, how the model was matched, and the
-`Get_Device(0x01)` presence bitmap), and which sysfs features appeared/worked.
-That is exactly the data needed to grow the support table.
+- fan control: `echo 2 | sudo tee /sys/class/hwmon/hwmonX/pwm1_enable` gives the fans back
+  to the EC with the factory curve; unloading the module does the same.
+- keep the sensors but disable all control: `modprobe msi_wmi_platform disable_control=1`
+  (make it permanent with an `options` line in `/etc/modprobe.d/`).
+- worst case: `sudo ./install.sh wmi --uninstall` brings back the in-tree, read-only driver.
 
-## Uninstall
+Please report success or failure (open an issue) with:
+- the board name (`cat /sys/class/dmi/id/board_name`)
+- the `dmesg | grep msi_wmi` lines, which include the EC firmware ID, how the model was
+  matched and the `Get_Device(0x01)` presence bitmap
+- which sysfs features appeared and which worked
 
-```bash
-sudo modprobe -r msi_wmi_platform
-sudo dkms remove -m msi-wmi-platform-dkms --all
-sudo rm -rf /usr/src/msi-wmi-platform-dkms-*
-sudo modprobe msi_wmi_platform   # loads the in-tree (read-only fans) module again
-```
+For the keyboard, audio and suspend components, see the "applies to" and "am I affected"
+sections in their READMEs.
 
 ## Layout
-- `msi-wmi-platform/` — the DKMS kernel module (+ upstream patch drafts).
-- `fan-curve/` — apply a custom fan curve (script + systemd unit + resume hook); ported from
-  the old msi-ec/isw model to the new hwmon interface.
-- `keyboard-rgb/` — per-key RGB setup.
-- `suspend/` — s2idle + suspend-then-hibernate config.
-- `msi-center-manifest/` — reverse-engineered MSI Center feature manifest: `!!MSI!!` decrypt tool +
-  a queryable SQLite census (1,919 models × 21 features) showing how MSI gates features.
-- `docs/` — reverse-engineering notes, EC register map, MSI Center architecture, fan-curve/RPM
-  data, upstream status.
 
-## Status / upstreaming
-The driver is based on the in-review mainline `msi-wmi-platform`
-fan-curve/profile/charge series; our MS-16V5 additions are drafted as patches in
-`msi-wmi-platform/patches-upstream/` for contribution. See `docs/upstream-state.md`.
+| Directory | Contents |
+|---|---|
+| [`msi-wmi-platform/`](msi-wmi-platform/) | DKMS kernel driver, generated from the mainline driver plus our patch series in `patches-upstream/` |
+| [`fan-curve/`](fan-curve/) | Fan-curve service: script, config, systemd unit |
+| [`keyboard-rgb/`](keyboard-rgb/) | `msi-klc` (Rust CLI and daemon), OpenRGB plugin, KLC protocol notes, layout extractors |
+| [`audio/`](audio/) | RT1316 amp kernel patches (DKMS), SOF topology, speakersafetyd setup, PipeWire/WirePlumber config, RE notes and Rust tools (`rtk`) |
+| [`suspend/`](suspend/) | S0ix fixes (i915 GMBUS, ACPI TAD RTC, HPET), KLC USB autosuspend, the `pmc_blockers` diagnostic |
+| [`msi-center-manifest/`](msi-center-manifest/) | MSI Center feature manifest: decryptor plus a queryable census of how MSI gates features per model |
+| [`docs/`](docs/) | Feature matrix, EC register maps, MSI Center architecture, upstream status ([index](docs/README.md)) |
+| [`lib/`](lib/) | Shell helpers shared by the installers |
+
+## Upstreaming
+
+Everything here is meant to end up upstream: kernel patches go to mainline, keyboard support
+goes to OpenRGB. [`docs/upstream-state.md`](docs/upstream-state.md) tracks each component's
+target, patch location and status.
 
 ## AI-generated code
-Much of this repository was written by AI coding assistants (Anthropic Claude via
-Claude Code), directed and reviewed by the maintainer. That includes the Rust
-audio tooling in `audio/`, the RT1316 kernel series in `audio/rt1316-dkms/` and
-most of the reverse-engineering analysis behind them (Ghidra on the owner's own
-Windows driver binaries; not a clean room). Kernel patches carry `Assisted-by:`
-tags and a "Tool-generated content" note per the kernel's
-`Documentation/process/coding-assistants.rst` and `generated-content.rst`; the
-`Signed-off-by` is added by the human submitter only after review. No vendor
-binaries, tables or data files are committed.
 
-## Disclaimer
-Community project, not affiliated with MSI. It pokes the embedded controller; use at your
-own risk. Licensed GPL-2.0 (full text in `LICENSE`); the kernel-module sources are
-GPL-2.0-or-later per their SPDX headers, combined with the GPL-2.0-only
-`firmware_attributes_class.h` the module is effectively GPL-2.0-only.
+Much of this repository was written by AI coding assistants (Anthropic Claude via Claude
+Code), directed and reviewed by the maintainer. That includes most of the reverse-engineering
+analysis (done in Ghidra on the owner's own Windows driver binaries, so this is not a clean
+room). Kernel patches carry `Assisted-by:` tags and a "Tool-generated content" note, following
+the kernel's `Documentation/process/coding-assistants.rst` and `generated-content.rst`. The
+human submitter adds the `Signed-off-by` only after review. Some upstreams, such as OpenRGB,
+do not accept AI-generated contributions; see [`keyboard-rgb/OPENRGB-INTREE-GUIDE.md`](keyboard-rgb/OPENRGB-INTREE-GUIDE.md).
+
+No vendor binaries are committed. Where tables were extracted from vendor software for
+interoperability (keyboard layouts, PMC counter names), the extractor is in the repo next to
+the table.
+
+## License and disclaimer
+
+Community project, not affiliated with MSI. It writes to the embedded controller and drives a
+speaker amplifier; use at your own risk.
+
+- Kernel code is GPL-2.0, per the SPDX header of each file. `msi-wmi-platform` is
+  GPL-2.0-or-later, but it is combined with the GPL-2.0-only `firmware_attributes_class.h`;
+  the `suspend/` modules are GPL-2.0-only.
+- The OpenRGB plugin is GPL-2.0-or-later.
+- The Rust userspace tools in `audio/` and `keyboard-rgb/msi-klc/` are `MIT OR Apache-2.0`;
+  the license files are in those directories.
+- Everything else (scripts, configs, docs) is GPL-2.0 ([`LICENSE`](LICENSE)).

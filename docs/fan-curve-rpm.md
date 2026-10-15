@@ -1,24 +1,42 @@
-# Fan curve setpoint -> RPM characterization (MS-16V5 / GS66 12UHS)
+# Fan curve setpoint → RPM (MS-16V5 / GS66 12UHS)
 
-Measured via flat curve at each level (manual mode, pwm_enable=1), idle ~45C, both fans.
-"Curve value" = hwmon pwm auto-point value (0-255); driver stores it as percent (0-100) in EC.
+This is the reference for the EC's fan speed floor and range; other docs link here instead of
+repeating the numbers.
 
-| pwm(0-255) | EC % | CPU fan1 RPM | GPU fan2 RPM |
+## Summary
+
+| Curve value (EC %) | Result |
+|---|---|
+| 0 % | fan **off** (hard stop) |
+| 14–42 % | **floor: ~3000 RPM** (CPU ~2950–3000, GPU ~3020–3060). The fan cannot run slower than this except at 0 % (1–13 % not measured) |
+| ~57–100 % | linear control range: CPU ~3400 → ~4750 RPM, GPU ~3450 → ~4170 RPM |
+
+Maximum speed: CPU fan ~4750 RPM, GPU fan ~4170 RPM (different fan models).
+
+In manual mode the EC also enforces a temperature-dependent minimum: with the board warm, a
+curve point of 0 did not stop the fan. Treat 0 % as "off when the EC allows it".
+
+## Measurements
+
+Flat curve at each level (manual mode, `pwmN_enable=1`), idle ~45 °C, both fans. "pwm" is the
+hwmon auto-point value (0–255); the driver stores it in the EC as a percentage (0–100).
+
+| pwm (0–255) | EC % | CPU fan1 RPM | GPU fan2 RPM |
 |---:|---:|---:|---:|
-| 0   | 0%   | 0 (off) | 0 (off) |
-| 36  | 14%  | 3000 | 3057 |
-| 73  | 28%  | 2944 | 3018 |
-| 109 | 42%  | 2944 | 3018 |
-| 146 | 57%  | 3404 | 3453 |
-| 182 | 71%  | 3966 | 3966 |
-| 219 | 85%  | 4528 | 4173 |
-| 255 | 100% | 4752 | 4173 |
+| 0   | 0 %   | 0 (off) | 0 (off) |
+| 36  | 14 %  | 3000 | 3057 |
+| 73  | 28 %  | 2944 | 3018 |
+| 109 | 42 %  | 2944 | 3018 |
+| 146 | 57 %  | 3404 | 3453 |
+| 182 | 71 %  | 3966 | 3966 |
+| 219 | 85 %  | 4528 | 4173 |
+| 255 | 100 % | 4752 | 4173 |
 
-Three regimes:
-- 0% = fans fully OFF (hard stop).
-- ~14-42% = minimum floor ~3000 RPM (cannot go slower than floor except 0).
-- ~57-100% = control range, ~linear: CPU 3.4k->4.75k, GPU 3.4k->4.17k.
+No points were measured between 42 % and 57 %, so the floor ends somewhere in that gap.
 
-Notes: CPU fan max ~4750 RPM > GPU fan max ~4170 RPM (different specs). Readback rounding
-(e.g. 219->216) is pwm<->percent quantization. RPM = 480000/tach. Requires pwm_enable=1
-(manual) for the curve to take effect; pwm_enable=2 = EC auto + factory-curve restore.
+## Notes
+
+- Readback rounding (e.g. 219 → 216) is pwm ↔ percent quantisation.
+- RPM = 480000 / tach.
+- The curve only takes effect in manual mode (`pwmN_enable=1`). `pwmN_enable=2` hands control
+  back to the EC and restores the factory curve.
