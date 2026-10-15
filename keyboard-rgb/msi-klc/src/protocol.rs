@@ -1,9 +1,8 @@
 //! Frame builders for the MSI SteelSeries "KLC" per-key RGB protocol.
 //!
-//! Byte layouts here are transcribed 1:1 from the hardware-validated reference
-//! implementations `msi-nb-rgb.py` (feature reports: bulk color) and
-//! `klc-cmd.py` (output reports: vendor commands), cross-checked against
-//! `KLC-PROTOCOL.md`, and — for the per-key `0x0E` element and the
+//! Byte layouts here follow MSI Center's frame formats as documented in
+//! `../KLC-PROTOCOL.md` and validated on hardware (MS-16V5 / GS66, `1038:113a`),
+//! and — for the per-key `0x0E` element and the
 //! `lighting_effect` host struct — against the authoritative decrypted
 //! firmware spec `common_lighting.lisp` (see that file's "Authoritative
 //! per-key lighting encoding" section for the field table this module
@@ -188,7 +187,7 @@ impl KeyElement {
 /// Build one "steady/group" (`0x0E`) feature report for a single region
 /// group from already-built [`KeyElement`]s.
 ///
-/// Mirrors `msi-nb-rgb.py:set_all_groups`'s per-group frame: `buf[1] =
+/// Per-group frame layout: `buf[1] =
 /// 0x0E`, `buf[3] = len(elements)`, and each entry at `base = 5 + 12*m`.
 ///
 /// Panics if `elements.len() > MAX_GROUP_ENTRIES` (525-byte report can't hold
@@ -234,7 +233,7 @@ pub fn build_group_frame_reactive(
 }
 
 /// Build one "free" (`0x0C`) per-key feature report from arbitrary
-/// `(hid, r, g, b)` entries. Mirrors `msi-nb-rgb.py:set_keys_free`:
+/// `(hid, r, g, b)` entries:
 /// - `buf[1] = 0x0C`
 /// - `buf[3] = len(entries)`
 /// - for each entry `i`, `base = 5 + 4*i`: `[hid, R, G, B]`
@@ -271,9 +270,8 @@ pub fn build_commit() -> [u8; OUTPUT_REPORT_LEN] {
 }
 
 /// Build a short vendor-command output report: `[0x00, cmd, params...]`,
-/// exactly as `klc-cmd.py:send_output` does — **not** padded to 64 bytes,
-/// to stay byte-exact with the validated reference (the kernel/driver
-/// accepts the short write for unnumbered output reports).
+/// **not** padded to 64 bytes — the short write is what was validated on
+/// hardware, and the kernel accepts it for unnumbered output reports.
 pub fn build_vendor(cmd: u8, params: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(2 + params.len());
     buf.push(0x00); // report id

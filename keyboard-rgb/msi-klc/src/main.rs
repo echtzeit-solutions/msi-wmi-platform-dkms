@@ -1,9 +1,7 @@
 //! `msi-klc` — control MSI SteelSeries "KLC" per-key RGB laptop keyboards
 //! (USB-HID `1038:113a` and the wider KLC family) via Linux `/dev/hidrawN`.
 //!
-//! Protocol details are transcribed from a hardware-validated Python
-//! reference (see the `linux-msi-ms16v5/keyboard-rgb` RE project:
-//! `KLC-PROTOCOL.md`, `msi-nb-rgb.py`, `klc-cmd.py`). Default operation is
+//! Protocol details: `../KLC-PROTOCOL.md`. Default operation is
 //! RAM-only (wear-free); flash writes require `persist --i-understand-flash-risk`.
 
 mod daemon;
@@ -24,8 +22,7 @@ use models::ModelTable;
 use protocol::KeyColor;
 
 /// The controller drops feature reports sent back-to-back too fast; the
-/// reference sleeps 10ms between the six group reports (`msi-nb-rgb.py`'s
-/// `SEND_DELAY`).
+/// MSI Center sleeps 10ms between the six group reports (`Thread.Sleep(10)`).
 const SEND_DELAY: Duration = Duration::from_millis(10);
 
 #[derive(Parser)]
@@ -35,7 +32,7 @@ const SEND_DELAY: Duration = Duration::from_millis(10);
     about = "Control MSI SteelSeries KLC per-key RGB laptop keyboards via hidraw"
 )]
 struct Cli {
-    /// Explicit hidraw device path (skips auto-detection), e.g. /dev/hidraw1
+    /// Explicit hidraw device path (skips auto-detection), e.g. /dev/hidraw2
     #[arg(long, global = true)]
     path: Option<PathBuf>,
 

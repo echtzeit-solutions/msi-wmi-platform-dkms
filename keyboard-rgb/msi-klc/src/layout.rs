@@ -1,6 +1,6 @@
 //! Keymap + region-group layout data, embedded at compile time from
 //! `data/msi-layouts.json` (extracted from MSI Center's
-//! `MysticLight_AllDevice.dll`; see the RE project's `extract-msi-layouts.py`).
+//! `MysticLight_AllDevice.dll` by `../extract-msi-layouts.py`).
 //!
 //! `region_groups.GroupN_Offset` is the 6-way partition of HID usage codes
 //! that the firmware's `Set_Keyboard_Color` groups keys into for the `0x0E`
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 /// Raw embedded layout data (GE73Keys keymap + 6 region groups + a few
-/// sibling layouts), copied byte-for-byte from the RE project.
+/// sibling layouts).
 const MSI_LAYOUTS_JSON: &str = include_str!("../data/msi-layouts.json");
 
 pub const DEFAULT_KEYMAP: &str = "GE73Keys";
@@ -22,9 +22,6 @@ pub const DEFAULT_KEYMAP: &str = "GE73Keys";
 struct LayoutsFile {
     keymaps: HashMap<String, HashMap<String, u32>>,
     region_groups: HashMap<String, Vec<u32>>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    region_group_union: Vec<u32>,
 }
 
 /// Parsed layout data plus convenience lookups.
@@ -46,8 +43,7 @@ impl Layout {
     }
 
     /// The six region groups, in `Group1_Offset..Group6_Offset` order, each
-    /// a list of HID usage codes. This is the partition
-    /// `msi-nb-rgb.py:set_all_groups` iterates to build one `0x0E` report per
+    /// a list of HID usage codes. One `0x0E` report is built per
     /// group — sending all six is required to reach every key (including
     /// keys like Power that a naive single-group approach misses).
     pub fn groups(&self) -> Result<[Vec<u8>; 6]> {
@@ -128,7 +124,7 @@ mod tests {
         let l = Layout::load().unwrap();
         let groups = l.groups().unwrap();
         let total: usize = groups.iter().map(|g| g.len()).sum();
-        // msi-layouts.json's region_group_union has 106 keys (GE73Keys superset).
+        // The six groups together hold 106 keys (GE73Keys superset).
         assert_eq!(total, 106);
     }
 

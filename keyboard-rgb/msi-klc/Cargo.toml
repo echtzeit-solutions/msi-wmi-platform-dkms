@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Control MSI SteelSeries KLC per-key RGB laptop keyboards (1038:113a and family) via Linux hidraw"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 authors = ["Florian Hänel"]
 
 [dependencies]

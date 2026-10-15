@@ -6,13 +6,14 @@ device support for the **MSI GS66 SteelSeries KLC per-key RGB keyboard**
 per-key **Direct** mode, driving it over hidraw with the same 525-byte feature
 report the in-tree `MSILaptopController` uses.
 
-This plugin lives in our tree (echtzeit-solutions) and builds against an
-OpenRGB source tree as a read-only reference.
+It builds against an OpenRGB source tree, which it only reads. For adding the
+same support to OpenRGB itself, see `../OPENRGB-INTREE-GUIDE.md`.
 
 ## What it does
 
 - Detects `1038:113a` interface 0 (the SteelSeries vendor lighting collection,
-  usage_page `0xFFC0` / usage `0xF1`) via `hid_enumerate`.
+  usage_page `0xFFC0` / usage `0x0001`, the top-level collection usage that
+  `hid_enumerate` reports) via `hid_enumerate`.
 - Registers one `DEVICE_TYPE_KEYBOARD` controller (vendor `SteelSeries`) with a
   single `ZONE_TYPE_MATRIX` zone built from the generated GS66 layout
   (`openrgb-gs66-arrays.h`, 88 keys, 6x15 matrix map).
@@ -37,30 +38,26 @@ OpenRGB source tree as a read-only reference.
 
 ## Build
 
-Qt6 dev headers are required (Qt5 is not supported by this `.pro`).
+The source builds with Qt6 or Qt5; use the qmake that belongs to the Qt major
+version your OpenRGB binary uses. `OPENRGB_ROOT` must point at the matching
+OpenRGB source tree (e.g. `apt source openrgb` for the distro package); pass it
+to qmake or export it, qmake stops with an error otherwise:
 
 ```sh
-qmake6 && make
+qmake6 OPENRGB_ROOT=/path/to/OpenRGB && make     # Qt6
+qmake  OPENRGB_ROOT=/path/to/OpenRGB && make     # Qt5
 ```
 
 This produces `libOpenRGBMSIKLCPlugin.so`.
 
-By default the `.pro` builds against `/home/florian/src-laptop/OpenRGB`.
-Point it at a different OpenRGB checkout with:
-
-```sh
-qmake6 OPENRGB_ROOT=/path/to/OpenRGB && make
-```
-
 ### hidapi linkage
 
 The `.pro` prefers `pkg-config` (`hidapi-hidraw`, then `hidapi-libusb`) when a
-`-dev` package is installed. If neither pkg-config module is present (as on this
-machine, which ships only the runtime `libhidapi-hidraw.so.0` with no `-dev`
-symlink), it falls back to linking the SONAME directly with
+`-dev` package is installed. If neither pkg-config module is present (only the
+runtime `libhidapi-hidraw.so.0` installed, no `-dev` symlink), it falls back to linking the SONAME directly with
 `-l:libhidapi-hidraw.so.0`. The hidapi **header** comes from the OpenRGB tree's
-vendored `dependencies/hidapi-win/include/hidapi.h`, which is the standard
-cross-platform hidapi header.
+vendored `dependencies/hidapi-win/include/hidapi.h` (the standard
+cross-platform hidapi header) when present, else from `/usr/include/hidapi`.
 
 ## Install
 
@@ -82,7 +79,7 @@ device, and an "MSI KLC" entry appears under Settings > Plugins.
   hidraw device at a time. Do **not** run the `msi-klc` daemon (or any other KLC
   tool) and OpenRGB against the keyboard simultaneously — stop the daemon first.
 - Access to `/dev/hidrawN` for interface 0 is root-only unless you have a udev
-  rule granting your user access.
+  rule granting your user access (`60-openrgb-msi-klc.rules`).
 
 ## Files
 
@@ -92,10 +89,12 @@ device, and an "MSI KLC" entry appears under Settings > Plugins.
 | `MSIKLCController.{h,cpp}` | Raw hidraw protocol (525-byte Direct report, correction/brightness). |
 | `RGBController_MSIKLC.{h,cpp}` | RGBController subclass: matrix zone, Direct mode. |
 | `openrgb-gs66-arrays.h` | Generated GS66 key layout + matrix map (from `gen-openrgb-gs66.py`; do not hand-edit). |
-| `OpenRGBMSIKLCPlugin.pro` | qmake6 build. |
+| `OpenRGBMSIKLCPlugin.pro` | qmake build (Qt5 or Qt6). |
+| `60-openrgb-msi-klc.rules` | udev rule for non-root hidraw access. |
 
 ## Note
 
-`openrgb-gs66-arrays.h` is **generated** by `../gen-openrgb-gs66.py`. Do not
-edit it by hand; regenerate and re-copy it if the layout changes. The matrix map
+`openrgb-gs66-arrays.h` is **generated** by `../gen-openrgb-gs66.py`, which
+writes it here directly. Do not edit it by hand; rerun the generator if the
+layout changes. The matrix map
 positions still carry a "VERIFY on real keyboard" caveat from the generator.

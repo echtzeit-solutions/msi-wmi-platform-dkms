@@ -1,60 +1,93 @@
-# Keyboard per-key RGB (SteelSeries KLC)
+# Per-key RGB keyboards on MSI laptops (SteelSeries KLC)
 
-The GS66 Stealth 12UHS / MS-16V5 keyboard is a **SteelSeries per-key RGB** controller on **USB-HID**
-(`1038:113a`, "SteelSeries KLC") — **not** driven by the EC, so the `msi-wmi-platform` driver does
-not touch it. Per-key **color** goes over HID; **brightness/on-off** is a separate layer (EC
-`0xEC.1`/`0xD3`, or the Fn brightness keys) — colors are invisible until brightness is raised.
+Most MSI laptops with a per-key RGB keyboard (GE/GS/GT/GP/P/Stealth/Z16/Z17 families) carry a
+**SteelSeries "KLC"** lighting controller on **USB-HID**, separate from the keyboard matrix and the
+EC. The MS-16V5 (GS66 Stealth 12UHS) uses `1038:113a`; MSI Center's SteelSeries specs list about
+40 KLC PIDs, all speaking the same protocol. The `msi-wmi-platform` driver does not touch it.
 
-This directory holds a self-contained, **hardware-validated** toolchain plus the reverse-engineered
-layout data, derived from MSI Center itself rather than hand-maintained per model.
+This directory has two ways to drive it, plus the tooling that produced their data.
 
-## Files
-| File | What |
-|---|---|
-| `extract-msi-layouts.py` | Parse a decompiled `MysticLight_AllDevice.dll` → `msi-layouts.json` (PID lists, keymaps, region groups). |
-| `msi-layouts.json` | Extracted layouts: `SupportList_Keyboard {1122,113A}`, `GE73Keys` (key→HID-usage), `Group1..6_Offset` (region partition). |
-| `gs66-keymap.json` | GS66-specific keymap (88 keys, numpad dropped), each key with its HID usage + region group. |
-| `msi-nb-rgb.py` | Minimal per-key RGB writer (hidraw, no hidapi). Reproduces MSI's frame formats. |
+## msi-klc (command-line tool and daemon)
 
-## The protocol (reverse-engineered from MSI Center)
-- Device interface: `/dev/hidraw1` (USB interface 0, vendor usage page `0xFFC0`). No report IDs.
-  Feature report **524 B** (per-key color), output report **64 B** (refresh/commit).
-- Keys are addressed by **USB HID usage code** (e.g. Esc `0x29`, A `0x04`, Power `0x66`).
-- **Steady/group frame** (`Set_Keyboard_Color`): cmd `0x0E`, 12-byte entries, keys split across
-  **6 region groups** (`Group1..6_Offset`). All six must be sent to cover the whole keyboard —
-  Power/Ins/Del live in Group6, which is why 4-region tools (msi-perkeyrgb) never light Power.
-- **Free per-key frame** (`Set_Keyboard_SyncColor_Free`): cmd `0x0C`, 4-byte `[hid,R,G,B]` entries,
-  ≤130 keys/report. (This is the frame OpenRGB's `MSILaptopController` already implements.)
-- Two gotchas: (1) send a **refresh** (`0x09` output report) to commit; (2) sleep **~10 ms between
-  group reports** or the controller silently drops some (symptom: a fraction of keys keep the old
-  color). MSI does `Thread.Sleep(10)` between groups.
+[`msi-klc/`](msi-klc/README.md) is the canonical tool, written in Rust:
 
-## Usage
+- auto-detects any KLC keyboard in its embedded model table (no hardcoded `/dev/hidrawN`) and
+  applies that panel's colour correction;
+- whole-keyboard and per-key colours, the reactive keypress trail, onboard effects, layout select;
+- software-owned brightness (`msi-klc brightness 50%`), because the KLC on the MS-16V5 has no
+  working host brightness command;
+- `msi-klc daemon` registers a `uleds` LED named `msiklc::kbd_backlight`, so UPower and
+  GNOME/KDE show their normal keyboard-backlight OSD and slider for it (systemd unit in
+  [`msi-klc/packaging/`](msi-klc/packaging/README.md)).
+
 ```sh
-# needs root (hidraw is root-only)
-sudo ./msi-nb-rgb.py all 00ff00                 # whole keyboard green (all 6 groups)
-sudo ./msi-nb-rgb.py off                        # blank everything, incl. Power
-sudo ./msi-nb-rgb.py keys CLK_Escape=ff0000 CLK_Power=00ff00 CLK_W=0000ff
+cd msi-klc && cargo build --release
+sudo target/release/msi-klc all 00FF00
+sudo target/release/msi-klc key CLK_Escape=FF0000 CLK_Power=0000FF
 ```
 
-## Regenerating the layout data (from your own MSI Center install)
-The layouts come from **MSI Center**, not from any third-party tool. Point at your install
-(the Windows partition is fine):
+Everything except `persist` is RAM-only. `persist` writes the controller's flash and needs an
+explicit `--i-understand-flash-risk` flag.
+
+## OpenRGB
+
+- [`openrgb-plugin/`](openrgb-plugin/README.md): an out-of-tree OpenRGB plugin for `1038:113a`
+  (Direct mode, per-key matrix). Build it against your OpenRGB source with
+  `qmake6 OPENRGB_ROOT=/path/to/OpenRGB && make`.
+- [`OPENRGB-INTREE-GUIDE.md`](OPENRGB-INTREE-GUIDE.md): what an in-tree OpenRGB merge request
+  would change. OpenRGB already implements the KLC frame in `MSILaptopController`; the GS66 only
+  needs a detector and a model entry.
+
+Only one program can own the hidraw node: stop `msi-klc daemon` before starting OpenRGB.
+
+## Protocol
+
+[`KLC-PROTOCOL.md`](KLC-PROTOCOL.md) has the full write-up: transport, vendor command table,
+per-key element encoding, effect programs, the brightness gate and the persistence model. One
+warning worth repeating here: output-report command **`0x09` is save-to-flash**, not a refresh.
+The command that shows the new colours is **`0x0D`**. In the firmware we disassembled, `0x09`
+triggers a flash save, so tools that send it after every frame (msi-perkeyrgb does) may wear the
+controller's flash.
+
+## Power: USB autosuspend
+
+The KLC polls USB every millisecond and keeps the xHCI awake, costing about 0.9 W at idle on the
+MS-16V5. [`../suspend/klc-usb/`](../suspend/klc-usb/README.md) has a udev rule that lets it
+autosuspend while leaving the lighting interface usable.
+
+## Reverse-engineering tooling
+
+The layout and model tables are read from your own MSI Center install, not maintained by hand.
+They are interoperability facts and are tracked, one copy each, in `msi-klc/data/`, where
+`msi-klc` embeds them at build time.
+
+| File | What |
+|---|---|
+| `extract-msi-layouts.py` | Decompiled `MysticLight_AllDevice.dll` → `msi-klc/data/msi-layouts.json`: supported PIDs, keymaps (`GE73Keys` etc., key name → HID usage), and the six region groups (`Group1..6_Offset`) of the `0x0E` frame. |
+| `extract-klc-models.py` | Decrypted SteelSeries per-model specs → `msi-klc/data/msi-klc-models.json`: USB id, colour scale and key coordinates for each KLC model. |
+| `gen-openrgb-gs66.py` | `msi-layouts.json` → `openrgb-plugin/openrgb-gs66-arrays.h` (GS66 = `GE73Keys` without numpad). Fails on key names it cannot map to OpenRGB. |
+| `steelseries-klc-findings.json` | Notes from the SteelSeries GG device database: KLC devices have no onboard profile storage. |
+| `upstream/msi-perkeyrgb-fixes.patch` | Small patch for msi-perkeyrgb: GS66/GS76 model aliases and the Power key in its region table. |
+
+### Regenerating the data
+
+Layouts, from MSI Center's Mystic Light assembly (the Windows partition is fine):
+
 ```sh
 DLL="/mnt/win/Program Files (x86)/MSI/MSI Center/Mystic Light/MysticLight_AllDevice.dll"
 ilspycmd "$DLL" -o /tmp/mlad_src              # dotnet tool install -g ilspycmd
-./extract-msi-layouts.py /tmp/mlad_src/MysticLight_AllDevice.decompiled.cs -o msi-layouts.json
+./extract-msi-layouts.py /tmp/mlad_src/MysticLight_AllDevice.decompiled.cs
+./gen-openrgb-gs66.py
 ```
-The per-key **laptop** layout is model-independent: one `GE73Keys` map + the 6-group partition
-covers the whole MSI SteelSeries per-key notebook family (controller PIDs `1122` and `113A`).
 
-## Upstreaming (in progress)
-- **OpenRGB** (recommended): its `MSILaptopController` already implements the `0x0C` KLC frame
-  (byte-identical: report id 0, cmd `0x0C`, 525 B, 4-byte entries) — currently gated to the MSI
-  Raider A18 (`0x1122`). Adding the GS66 = a new `REGISTER_HID_DETECTOR(…, 0x1038, 0x113A)` + a
-  model entry (`Stealth GS66 12UHS`, board `MS-16V5`) with the keymap from `gs66-keymap.json`.
-- **msi-perkeyrgb**: exact protocol but dormant, and uses a **4-region** split (missing Group6 /
-  Power); would need `REGION_KEYCODES` extended to the full 6-group partition.
+Models: MSI Center installs SteelSeries Engine's per-device specs (`.edevice` files, golisp
+source). They are encrypted; decrypt them to `.lisp` files in `edevice-decrypted/` (git-ignored,
+not shipped here; this repo does not include the decryption step), then:
 
-## Tip: RGB off on suspend
-The keyboard stays lit during s2idle. A systemd hook can blank it before sleep — see `../suspend/`.
+```sh
+./extract-klc-models.py edevice-decrypted/
+```
+
+The per-key laptop layout is shared across models: one `GE73Keys` map plus the six-group
+partition covers the whole MSI SteelSeries per-key notebook family (controller PIDs `1122` and
+`113A`).

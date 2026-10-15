@@ -2,9 +2,7 @@
 //!
 //! Detection scans `/sys/class/hidraw/*/device/uevent` for a `HID_ID` line
 //! matching `0003:0000<VID>:0000<PID>` (bus=USB), which is how the kernel
-//! exposes VID/PID for hidraw nodes without needing libudev. This mirrors
-//! what `msi-nb-rgb.py`/`klc-cmd.py` assume when the caller passes
-//! `--device /dev/hidrawN` — we just add the ability to find N automatically.
+//! exposes VID/PID for hidraw nodes without needing libudev.
 
 use anyhow::{Context, Result, bail};
 use nix::ioctl_readwrite;
@@ -21,8 +19,7 @@ pub const VID_MSI: u16 = 0x1038;
 
 // HIDIOCSFEATURE(len) = _IOC(_IOC_WRITE|_IOC_READ, 'H', 0x06, len). The ioctl
 // number bakes in the buffer size, so we generate one wrapper sized exactly
-// to our fixed 525-byte feature report (matches `msi-nb-rgb.py`'s
-// `HIDIOCSFEATURE(len(data))` where `len(data)` is always `REPORT_LEN`).
+// to our fixed 525-byte feature report.
 ioctl_readwrite!(hidiocsfeature_525, b'H', 0x06, [u8; FEATURE_REPORT_LEN]);
 
 /// Find a hidraw node under `/sys/class/hidraw` whose `HID_ID` matches
@@ -98,8 +95,7 @@ impl Device {
         Ok(Self { file })
     }
 
-    /// Send a 525-byte feature report via `HIDIOCSFEATURE`, exactly like
-    /// `msi-nb-rgb.py:send_feature`.
+    /// Send a 525-byte feature report via `HIDIOCSFEATURE`.
     pub fn send_feature(&self, buf: &[u8; FEATURE_REPORT_LEN]) -> Result<()> {
         let mut buf = *buf;
         unsafe { hidiocsfeature_525(self.file.as_raw_fd(), &mut buf as *mut _) }
@@ -108,7 +104,7 @@ impl Device {
     }
 
     /// Write an output report (vendor command or commit/"show" frame) via a
-    /// plain `write()`, like `klc-cmd.py:send_output` / `refresh()`.
+    /// plain `write()`.
     pub fn write_output(&self, buf: &[u8]) -> Result<()> {
         (&self.file).write_all(buf).context("writing output report")?;
         Ok(())
@@ -121,7 +117,7 @@ impl Device {
     }
 
     /// Read one input report (GET reply), waiting up to `timeout` via
-    /// `poll()`. Returns `None` on timeout, like `klc-cmd.py:read_reply`.
+    /// `poll()`. Returns `None` on timeout.
     pub fn read_input(&self, timeout: Duration) -> Result<Option<Vec<u8>>> {
         let fd = self.file.as_fd();
         let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];

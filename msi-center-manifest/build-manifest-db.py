@@ -20,6 +20,7 @@ Usage:  ./build-manifest-db.py PackageDataV2.json -o msi-nb-manifest.sqlite
 import argparse
 import json
 import os
+import re
 import sqlite3
 
 SCHEMA = """
@@ -29,6 +30,18 @@ CREATE TABLE gate(component TEXT, kind TEXT, value TEXT);   -- allow/deny/allow_
 CREATE TABLE model(name TEXT PRIMARY KEY, is_family INT);
 CREATE TABLE model_component(model TEXT, component TEXT, via TEXT);  -- via: universal/platform-nb/allow
 """
+
+
+NB_PLATFORMS = {"1", "7"}  # "1" = notebook, "7" = notebook + AI Engine
+
+
+def platform_flags(plat) -> set[str]:
+    """Platform values as a set: accepts a list, a single number, or a delimited string."""
+    if plat is None:
+        return set()
+    if isinstance(plat, list):
+        return {str(v) for v in plat}
+    return set(re.findall(r"\d+", str(plat)))
 
 
 def build(pkg_json: str, db_path: str) -> None:
@@ -60,18 +73,13 @@ def build(pkg_json: str, db_path: str) -> None:
                   (comp, p.get("TypeID"), s.get("Platform"), 1 if s.get("DenyNB") == 1 else 0,
                    s.get("EndOSVersion"), s.get("ComboSet"), 0, len(allow), len(deny),
                    1 if (dt or did) else 0))
-        for m in allow:
-            x.execute("INSERT INTO gate VALUES(?,?,?)", (comp, "allow", m)); models.add(m)
-        for m in deny:
-            x.execute("INSERT INTO gate VALUES(?,?,?)", (comp, "deny", m)); models.add(m)
-        for m in nbfam:
-            x.execute("INSERT INTO gate VALUES(?,?,?)", (comp, "allow_nbfamily", m)); models.add(m)
-        for v in dt:
-            x.execute("INSERT INTO gate VALUES(?,?,?)", (comp, "devicetype", str(v)))
-        for v in did:
-            x.execute("INSERT INTO gate VALUES(?,?,?)", (comp, "deviceid", str(v)))
-    for m in models:
-        x.execute("INSERT OR IGNORE INTO model VALUES(?,?)", (m, 1 if m.startswith("*") else 0))
+        gates = [("allow", allow), ("deny", deny), ("allow_nbfamily", nbfam),
+                 ("devicetype", dt), ("deviceid", did)]
+        x.executemany("INSERT INTO gate VALUES(?,?,?)",
+                      [(comp, kind, str(v)) for kind, vals in gates for v in vals])
+        models.update(allow, deny, nbfam)
+    x.executemany("INSERT OR IGNORE INTO model VALUES(?,?)",
+                  [(m, 1 if m.startswith("*") else 0) for m in models])
 
     denysets = {p["Component"]: set((p.get("Support") or {}).get("Deny") or []) for p in pkgs}
     for (m,) in x.execute("SELECT name FROM model").fetchall():
@@ -82,10 +90,10 @@ def build(pkg_json: str, db_path: str) -> None:
                 via = "universal"
             else:
                 allow = set(s.get("Allow") or []) | set(s.get("Allow_NBFamily") or [])
-                plat = s.get("Platform") or ""
                 if m in allow and m not in denysets[comp]:
                     via = "allow"
-                elif not allow and not (s.get("DeviceType") or s.get("DeviceID")) and ("1" in plat or "7" in plat):
+                elif not allow and not (s.get("DeviceType") or s.get("DeviceID")) \
+                        and NB_PLATFORMS & platform_flags(s.get("Platform")):
                     via = "platform-nb"
             if via:
                 x.execute("INSERT INTO model_component VALUES(?,?,?)", (m, comp, via))
@@ -99,7 +107,7 @@ def build(pkg_json: str, db_path: str) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Build SQLite census from PackageDataV2.json")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pkg_json")
     ap.add_argument("-o", "--outfile", default="msi-nb-manifest.sqlite")
     args = ap.parse_args()

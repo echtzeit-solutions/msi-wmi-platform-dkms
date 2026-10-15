@@ -25,8 +25,8 @@ git am <the 10 v1 patches>                               # -> branch `antheas-v1
 #   (WMI GUID case, MSI-only autoload whitelist) == series patch 0000 below.
 ```
 
-We keep this as a real git stack in the mainline clone at
-`~/src-laptop/linux` (`antheas-v1` → `ours`), so tracking a new version is
+We keep this as a real git stack in a mainline clone (`antheas-v1` → the
+v7.0-sync commit, tagged `ours-base` → `ours`), so tracking a new version is
 just: re-`am` the new series, `git rebase --onto` ours on top, re-export
 `base.c` + the patches, `./regen.sh`, **re-test**. See "Update workflow".
 
@@ -52,6 +52,9 @@ address. Always run pre-submission checkpatch from the up-to-date rebase clone.
 | 0011 | add status/USB/keyboard LEDs | feature (EC bit/byte via bounded Get_Data/Set_Data) |
 | 0012 | add webcam power control (`camera_power`) | feature (gated by SupportedWebCam) |
 | 0013 | lock down debugfs EC access | security (refuse WMI writes under kernel lockdown) |
+| 0014 | restore fan temperature tables on resume | bugfix in our 0002 (only the speed tables were restored) |
+| 0015 | drive EC curve tables from one descriptor list | refactor (one table list for save/restore; locking across a whole curve) |
+| 0016 | report PM restore failures | robustness (log each failing table/step; resume stays best effort) |
 
 The heart is **0007**: control (platform_profile, charge threshold, fan curves)
 has no runtime capability bit, so instead of a per-model allow-list we enable it
@@ -87,13 +90,14 @@ no control quirk). Evidence: `docs/msi-center-architecture.md`,
 
 ## Update workflow (tracking Antheas's next version)
 ```
-# in the mainline clone that holds antheas-v1 + ours
+# in a mainline clone that holds antheas-v1, ours-base (v7.0 sync) and ours
 b4 am -o /tmp <msgid-of-vN>            # or save the mbox by hand
 git checkout <new base-commit>; git checkout -b antheas-vN && git am /tmp/*.mbx
-git rebase --onto antheas-vN antheas-v1 ours   # replay our stack; resolve
-# re-export the single source (13 = current patch count; adjust on fold):
-git show ours~13:drivers/platform/x86/msi-wmi-platform.c > .../msi-wmi-platform/base.c
-git format-patch --zero-commit -o .../patches-upstream 'ours~13'..ours
+git rebase --onto antheas-vN antheas-v1 ours   # replay sync + our stack; resolve
+git tag -f ours-base <the replayed v7.0-sync commit>   # base.c is exported from here
+# re-export the single source (no patch count to keep in sync):
+git show ours-base:drivers/platform/x86/msi-wmi-platform.c > .../msi-wmi-platform/base.c
+git format-patch --zero-commit -o .../patches-upstream ours-base..ours
 cd .../msi-wmi-platform && ./regen.sh && make verify
 # REBUILD DKMS from the regenerated .c and RE-TEST on the MS-16V5, then
 # re-assert Tested-by. (`pip install --user b4` for `b4 am`.)
@@ -101,7 +105,8 @@ cd .../msi-wmi-platform && ./regen.sh && make verify
 
 ## `series-fixes/`
 Independent of our refactor: `0001` is the same uninitialized-`err` bug as our
-0003 but expressed as a standalone fix against Antheas's v1 (offer it if he
+0003 but expressed as a standalone fix against Antheas's v1 (both apply to
+`base.c`; see `series-fixes/README.md`) (offer it if he
 hasn't folded his own — Kurt Borja already flagged it); `0002` is optional
 formatting cleanup. Kept for the courtesy offer; our series already carries the
 fix as 0003. Our 0010 (debugfs stale-buffer execute) is the same kind of

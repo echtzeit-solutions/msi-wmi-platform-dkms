@@ -1,4 +1,4 @@
-/* GS66 KLC per-key layout - generated from gs66-keymap.json (88 keys). */
+/* GS66 KLC per-key layout - generated from msi-layouts.json GE73Keys (88 keys). */
 static const msi_laptop_led msi_gs66_klc_leds[] =
 {
     { KEY_EN_ESCAPE             , 0x29 },   // CLK_Escape

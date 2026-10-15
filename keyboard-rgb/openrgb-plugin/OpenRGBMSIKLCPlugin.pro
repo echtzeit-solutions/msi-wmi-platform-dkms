@@ -4,8 +4,8 @@
 #   Out-of-tree OpenRGB plugin: MSI GS66 SteelSeries KLC per-key RGB keyboard  #
 #   (USB 1038:113A).                                                           #
 #                                                                              #
-#   Build (Qt6):  qmake6 && make                                               #
-#   Build (Qt5):  /usr/lib/qt5/bin/qmake && make    (or plain `qmake`)         #
+#   Build (Qt6):  qmake6 OPENRGB_ROOT=/path/to/OpenRGB && make                 #
+#   Build (Qt5):  qmake OPENRGB_ROOT=/path/to/OpenRGB && make                  #
 #     The source is Qt5- and Qt6-compatible; qmake picks up whichever Qt its   #
 #     binary belongs to. Point OPENRGB_ROOT at the matching OpenRGB source     #
 #     (e.g. `apt source openrgb` for the distro package).                      #
@@ -18,11 +18,10 @@
 
 #-----------------------------------------------------------------------------#
 # Path to the OpenRGB source tree this plugin is built against (read-only).    #
-# Override on the command line with: qmake6 OPENRGB_ROOT=/path/to/OpenRGB      #
+# Required: qmake6 OPENRGB_ROOT=/path/to/OpenRGB, or export OPENRGB_ROOT.      #
 #-----------------------------------------------------------------------------#
-isEmpty(OPENRGB_ROOT) {
-    OPENRGB_ROOT = /home/florian/src-laptop/OpenRGB
-}
+isEmpty(OPENRGB_ROOT): OPENRGB_ROOT = $$(OPENRGB_ROOT)
+isEmpty(OPENRGB_ROOT): error("Set OPENRGB_ROOT to an OpenRGB source tree: qmake6 OPENRGB_ROOT=/path/to/OpenRGB")
 
 TEMPLATE  = lib
 CONFIG   += plugin c++17

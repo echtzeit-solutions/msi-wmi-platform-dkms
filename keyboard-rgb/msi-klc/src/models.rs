@@ -4,9 +4,8 @@
 //! `data/msi-klc-models.json`.
 //!
 //! That file was extracted from decrypted SteelSeries per-model layout
-//! specs bundled with MSI Center (see the RE project's
-//! `linux-msi-ms16v5/keyboard-rgb/msi-klc-models.json` and
-//! `KLC-PROTOCOL.md`). It covers the `1038:113a` GS66 this tool was
+//! specs bundled with MSI Center by `../extract-klc-models.py` (see
+//! `../KLC-PROTOCOL.md`). It covers the `1038:113a` GS66 this tool was
 //! originally validated against, plus ~40 sibling KLC PIDs across the
 //! GE/GS/GT/GP/P/Stealth/Z16/Z17 families.
 
@@ -16,7 +15,7 @@ use std::collections::HashMap;
 
 use crate::device::VID_MSI;
 
-/// Raw embedded model table, copied byte-for-byte from the RE project.
+/// Raw embedded model table.
 const MSI_KLC_MODELS_JSON: &str = include_str!("../data/msi-klc-models.json");
 
 /// One entry of `msi-klc-models.json`, keyed by model name in the file.

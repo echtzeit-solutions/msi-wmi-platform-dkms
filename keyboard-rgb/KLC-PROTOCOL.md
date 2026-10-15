@@ -6,7 +6,7 @@ returns `0x0105` vs GE66 `0x0225`) — same protocol family, but byte offsets/co
 verify each write on-device (or from a Windows USB capture) before trusting it.
 
 ## Transport
-- USB-HID, interface 0 = `/dev/hidraw1`, no report IDs (report id 0). Root-only.
+- USB-HID, interface 0 (vendor usage page `0xFFC0`) = `/dev/hidrawN` (`msi-klc` auto-detects N from `/sys/class/hidraw/*/device/uevent`), no report IDs (report id 0). Root-only.
 - Two channels into the firmware's `usb_set_report` dispatcher, gated by SET_REPORT report-type:
   - **Feature report (type 3), 524 B (`0x20C`)** = bulk per-key color payloads (`0x0C`/`0x0E`) + the
     152-B effect program (`0x0B`). Sent via `HIDIOCSFEATURE`.

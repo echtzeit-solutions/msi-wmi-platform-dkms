@@ -82,23 +82,28 @@ def _key_iv(crypto_key: str):
     return hashlib.sha256(k).digest(), hashlib.md5(k).digest()
 
 
-def _aes_cbc(key, iv):
+def _aes_cbc(key: bytes, iv: bytes):
+    """Return (decrypt, encrypt) callables for raw AES-CBC (no padding handling)."""
     try:
         from Crypto.Cipher import AES
-        return ("pycryptodome", AES.new(key, AES.MODE_CBC, iv))
+        return (lambda data: AES.new(key, AES.MODE_CBC, iv).decrypt(data),
+                lambda data: AES.new(key, AES.MODE_CBC, iv).encrypt(data))
     except ImportError:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-        return ("cryptography", Cipher(algorithms.AES(key), modes.CBC(iv)))
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+
+        def run(ctx, data):
+            return ctx.update(data) + ctx.finalize()
+        return (lambda data: run(cipher.decryptor(), data),
+                lambda data: run(cipher.encryptor(), data))
 
 
 def decrypt(raw: bytes, crypto_key: str) -> bytes:
     if raw[: len(MAGIC)] != MAGIC:
         return raw  # not encrypted (matches MSI's GetFileContent behaviour)
     body = base64.b64decode(raw[len(MAGIC):])
-    key, iv = _key_iv(crypto_key)
-    backend, ciph = _aes_cbc(key, iv)
-    pt = ciph.decrypt(body) if backend == "pycryptodome" else \
-        (lambda d: d.update(body) + d.finalize())(ciph.decryptor())
+    aes_decrypt, _ = _aes_cbc(*_key_iv(crypto_key))
+    pt = aes_decrypt(body)
     # strip PKCS7, validating it: garbage padding almost always means a wrong key
     pad = pt[-1] if pt else 0
     if not 1 <= pad <= 16 or pt[-pad:] != bytes([pad]) * pad:
@@ -107,17 +112,14 @@ def decrypt(raw: bytes, crypto_key: str) -> bytes:
 
 
 def encrypt(plaintext: bytes, crypto_key: str) -> bytes:
-    key, iv = _key_iv(crypto_key)
     pad = 16 - (len(plaintext) % 16)
     plaintext += bytes([pad]) * pad
-    backend, ciph = _aes_cbc(key, iv)
-    ct = ciph.encrypt(plaintext) if backend == "pycryptodome" else \
-        (lambda e: e.update(plaintext) + e.finalize())(ciph.encryptor())
-    return MAGIC + base64.b64encode(ct)
+    _, aes_encrypt = _aes_cbc(*_key_iv(crypto_key))
+    return MAGIC + base64.b64encode(aes_encrypt(plaintext))
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Decrypt/encrypt MSI Center !!MSI!! data files")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("infile")
     ap.add_argument("-o", "--outfile", help="output path (default: stdout)")
     ap.add_argument("--encrypt", action="store_true", help="encrypt instead of decrypt")

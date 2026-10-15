@@ -4,10 +4,9 @@ Control MSI SteelSeries "KLC" per-key RGB laptop keyboards (USB-HID
 `1038:113a` and the wider KLC family — GE73/GE66/GS66/GK70/GK80, etc.) on
 Linux via `/dev/hidrawN`.
 
-This is a Rust reimplementation of a hardware-validated Python reference
-(`linux-msi-ms16v5/keyboard-rgb/{msi-nb-rgb.py,klc-cmd.py}`), reproducing its
-byte layouts exactly. See `linux-msi-ms16v5/keyboard-rgb/KLC-PROTOCOL.md` for
-the full protocol write-up this tool is built against.
+It reproduces MSI Center's frame formats and was validated on the MS-16V5 /
+GS66 Stealth 12UHS (`1038:113a`). See [`../KLC-PROTOCOL.md`](../KLC-PROTOCOL.md)
+for the full protocol write-up this tool is built against.
 
 It also embeds a per-model device table (~40 KLC USB PIDs, see `msi-klc
 models`) extracted from decrypted SteelSeries per-model specs bundled with
@@ -24,8 +23,7 @@ colors for that panel's LED response (see "Color-scale correction" below).
   the device flash.)
 - **`persist` writes flash** (the controller's saved default-color profile)
   and is gated behind a required `--i-understand-flash-risk` flag. Wrong
-  bytes have bricked the LED display before during development of the
-  reference this tool is built on, and the GS66's firmware build is known to
+  bytes have blacked out the LED display during development, and the GS66's firmware build is known to
   differ from the GE66 firmware the protocol was originally reverse
   engineered from. Only use `persist` if you understand and accept that risk.
 - `effect` (onboard breathe/colorshift/wave effect programming via `0x0B`)
@@ -52,6 +50,10 @@ colors for that panel's LED response (see "Color-scale correction" below).
   subcommands, which cover every code path `raw` would otherwise be used for.
 - hidraw nodes are root-only; every subcommand needs `sudo`.
 - This tool does not expose the `0xF1` (NVIC reset) vendor command.
+
+## License
+
+MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`).
 
 ## Building
 
@@ -271,21 +273,20 @@ different ways of building `KeyElement`s with a given mask.
   across reboot means re-applying colors on boot/resume (e.g. a udev/systemd
   hook calling `msi-klc all/key ...`), not `persist`.
 
-See `KLC-PROTOCOL.md` (in the RE project this tool is derived from) for the
+See [`../KLC-PROTOCOL.md`](../KLC-PROTOCOL.md) for the
 complete command table, the brightness-gate render pipeline, and caveats
 around GS66 firmware drift.
 
 ## Layout data
 
-`data/msi-layouts.json` is embedded at compile time (`include_str!`) from
-the RE project's extracted MSI Center layout data. It provides the
+`data/msi-layouts.json` is embedded at compile time (`include_str!`). It is
+extracted from MSI Center by `../extract-msi-layouts.py` and provides the
 `GE73Keys` (and sibling `GK70`/`GK80`) keymaps plus the `Group1_Offset` ..
 `Group6_Offset` region partition used by the `0x0E` bulk-color format.
 
-`data/msi-klc-models.json` is embedded the same way, copied from
-`linux-msi-ms16v5/keyboard-rgb/msi-klc-models.json` in the RE project (itself
-extracted from decrypted SteelSeries per-model specs bundled with MSI
-Center). Each entry has the model's USB `vid:pid`, its `color_scale`
+`data/msi-klc-models.json` is embedded the same way. It is extracted by
+`../extract-klc-models.py` from decrypted SteelSeries per-model specs bundled
+with MSI Center. Each entry has the model's USB `vid:pid`, its `color_scale`
 correction, an approximate `key_count`, and — for most models — a
 `key_coords` map of HID usage code -> physical `(x, y)` position (used by
 `msi-klc models`'s `COORDS` column; not yet wired into `effect`'s wave

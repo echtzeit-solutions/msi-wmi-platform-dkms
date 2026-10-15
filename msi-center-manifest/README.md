@@ -36,12 +36,16 @@ CryptoKey = (<int>).ToString("X")     # the <int> is a constant in CS_CommonAPI.
 
 ## Regenerate the census locally
 MSI Center's data lives in `…/MSI Center/Data/` (or inside the extracted MSIX `DCv2/Package/MSI
-Center SDK.exe` → `app/Data/`). Point at your install:
+Center SDK.exe` → `app/Data/`). Point at your install; the paths below are e.g. a Windows partition
+mounted at `/mnt/win`:
 ```sh
-DLL="/mnt/win/Program Files (x86)/MSI/MSI Center/CS_CommonAPI.dll"
-DAT="/mnt/win/Program Files (x86)/MSI/MSI Center/Data/PackageDataV2.dat"
-python3 decrypt-msi-dat.py "$DAT" --dll "$DLL" -o data/PackageDataV2.json
-python3 build-manifest-db.py data/PackageDataV2.json -o msi-nb-manifest.sqlite
+DLL="/mnt/win/Program Files (x86)/MSI/MSI Center/CS_CommonAPI.dll"            # e.g.
+DAT="/mnt/win/Program Files (x86)/MSI/MSI Center/Data/PackageDataV2.dat"      # e.g.
+mkdir -p data
+./decrypt-msi-dat.py "$DAT" --dll "$DLL" -o data/PackageDataV2.json
+./build-manifest-db.py data/PackageDataV2.json -o msi-nb-manifest.sqlite
 ```
 The census schema (tables `component`, `gate`, `model`, `model_component`) and example queries are
-described in `../docs/msi-center-architecture.md`. Requires `pycryptodome` **or** `cryptography`.
+described in `../docs/msi-center-architecture.md`.
+
+Requirements: Python ≥ 3.10, and `pycryptodome` **or** `cryptography` for the AES step.
