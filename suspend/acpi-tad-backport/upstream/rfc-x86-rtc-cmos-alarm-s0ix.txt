@@ -1,4 +1,4 @@
-[HOLD - DO NOT SEND: the S0ix claim below is retracted. On 2026-10-07 14:51 S0ix also succeeded with the CMOS alarm armed; the successes are intermittent and correlate with a preceding Windows S0i3 session. See ~/.cache/ms16v5-bios/success-boot-audit.md. The TAD RTC patch series stands on its own; rewrite its cover letter without the S0ix motivation.]
+[HOLD - DO NOT SEND: the S0ix claim below is retracted. On 2026-10-07 14:51 S0ix also succeeded with the CMOS alarm armed; the successes are intermittent and correlate with a preceding Windows S0i3 session. The TAD RTC patch series stands on its own; rewrite its cover letter without the S0ix motivation.]
 
 From: Florian Hänel <florian.haenel@echtzeit.solutions>
 To: Rafael J. Wysocki <rafael@kernel.org>, Alexandre Belloni <alexandre.belloni@bootlin.com>

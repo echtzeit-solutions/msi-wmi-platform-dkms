@@ -1,4 +1,4 @@
-# /etc/systemd/sleep.conf.d/10-ms16v5.conf
+# /etc/systemd/sleep.conf.d/10-suspend-then-hibernate.conf
 # Suspend-then-hibernate: light s2idle first, hibernate after the delay.
 [Sleep]
 # Light-sleep state used before hibernating (keep s2idle for lid-wake):

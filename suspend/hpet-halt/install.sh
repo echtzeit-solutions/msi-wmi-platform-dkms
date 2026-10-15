@@ -1,30 +1,46 @@
 #!/usr/bin/env bash
-# Build/install the hpet_halt DKMS module and load it at boot. Run with sudo.
+# Install the hpet_halt DKMS module and load it at boot. It stops the HPET
+# counter that the firmware leaves running and the kernel no longer uses.
+#   sudo ./install.sh [--force]    install (--force: on a CPU other than Alder/Raptor Lake)
+#   sudo ./install.sh --uninstall  unload and remove
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/../../lib/common.sh"
 
 PKG=hpet-halt-dkms
-SRC="$(cd "$(dirname "$0")" && pwd)"
-VER="$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' "$SRC/dkms.conf")"
+LOADCONF=/etc/modules-load.d/hpet-halt.conf
 
-if [[ $EUID -ne 0 ]]; then echo "Run as root (sudo $0)"; exit 1; fi
-command -v dkms >/dev/null || { echo "Install 'dkms' first"; exit 1; }
+parse_mode "$@"
+need_root "$@"
+need_dkms
 
-echo "==> Installing sources to /usr/src/${PKG}-${VER}"
-rm -rf "/usr/src/${PKG}-${VER}"
-mkdir -p "/usr/src/${PKG}-${VER}"
-cp "$SRC"/{hpet_halt.c,Makefile,dkms.conf} "/usr/src/${PKG}-${VER}/"
+if [[ $MODE == uninstall ]]; then
+    rm -f "$LOADCONF"
+    modprobe -r hpet_halt 2>/dev/null || true
+    dkms_purge "$PKG"
+    echo "Removed (the HPET stays stopped until the next reboot)."
+    exit 0
+fi
 
-echo "==> dkms add/build/install"
-while read -r oldver; do
-    [[ -n "$oldver" ]] && dkms remove -m "$PKG" -v "$oldver" --all </dev/null
-done < <(dkms status "$PKG" 2>/dev/null | sed -n "s|^${PKG}[/, ]*\([0-9][^,: ]*\).*|\1|p" | sort -u)
-dkms add     -m "$PKG" -v "$VER"
-dkms build   -m "$PKG" -v "$VER"
-dkms install -m "$PKG" -v "$VER"
+force=0
+for a in "${ARGS[@]}"; do
+    case $a in
+    --force) force=1 ;;
+    *) die "unknown argument '$a'" ;;
+    esac
+done
+if ! is_intel_cpu_model "$INTEL_ALDERLAKE" "$INTEL_ALDERLAKE_L" "$INTEL_RAPTORLAKE_P"; then
+    warn "not an Alder Lake / Raptor Lake-P CPU: only tested on Alder Lake-P (README.md)"
+    ((force)) || die "rerun with --force to install anyway"
+fi
+need_headers
 
-echo "==> Load at boot: /etc/modules-load.d/hpet-halt.conf"
-install -m 0644 "$SRC/hpet-halt.conf" /etc/modules-load.d/hpet-halt.conf
+VER=$(dkms_conf_version "$here")
+dkms_purge "$PKG"
+dkms_stage "$PKG" "$VER" "$here" hpet_halt.c Makefile dkms.conf
+dkms_deploy "$PKG" "$VER"
 
-echo "==> Loading"
-modprobe hpet_halt || { echo "modprobe failed; see dmesg (Secure Boot: enroll the DKMS MOK key)"; exit 1; }
-dmesg | grep -E 'hpet_halt' | tail -2 || true
+step "loading at boot: $LOADCONF"
+install -m 0644 "$here/hpet-halt.conf" "$LOADCONF"
+load_module hpet_halt
+dmesg | grep hpet_halt | tail -2 || true

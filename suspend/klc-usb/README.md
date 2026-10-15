@@ -5,6 +5,9 @@ behind the MS-16V5's per-key RGB. It runs the lighting effects in its own firmwa
 GG (Windows) or OpenRGB (Linux, interface 1.0 hidraw) only change them. Keystrokes do not go
 through it: the keyboard itself is PS/2 (i8042).
 
+Applies to any machine with this controller (`lsusb -d 1038:113a`), which MSI uses for per-key
+RGB on several models. Measured and tested on the MS-16V5 only.
+
 It has two HID interfaces, each with a 1 ms interrupt-IN endpoint. Interface 1.1 is a generic
 key device whose descriptor includes power/sleep keys (udev tags it `power-switch`, logind and
 kwin open it). The device has no remote wakeup (`bmAttributes 0x80`) and `power/control`
@@ -15,7 +18,7 @@ the input device's `inhibited=1`, and with usbhid unbound from interface 1.0, it
 `active`. Only unbinding usbhid from interface 1.1 lets it suspend (cause inside usbhid not
 pinned down; a stuck pressed-key state is a candidate).
 
-## Measured (2026-10-10, 7.3, quiet idle, screen on, wifi up, cable out)
+## Measured (MS-16V5, 7.3, quiet idle, screen on, wifi up, cable out)
 
 | | package | PC2 | PC8 |
 |---|---|---|---|
@@ -36,12 +39,17 @@ so OpenRGB still works and resumes the device on access. The KLC's key interface
 never produced keystrokes on this machine (the keyboard is PS/2).
 
 ```bash
-sudo ./install.sh          # install + re-add the device
-sudo ./install.sh remove
+sudo ./install.sh              # install the rule and apply it to the present device
+sudo ./install.sh --uninstall  # remove it, rebind interface 1.1, power/control back to on
 ```
 
-Check: `cat /sys/bus/usb/devices/3-4/power/runtime_status` should read `suspended` after a
-few seconds with nothing using the lighting. Open question: whether the LEDs stay lit while
-the KLC is suspended.
+Check, with nothing using the lighting:
 
-Found with `suspend/reboot-loop/s0ix-cycles` (`live=`, `usbunbind=`) and `quiet-sample.sh`.
+```bash
+for d in /sys/bus/usb/devices/*; do
+    [ "$(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null)" = 1038:113a ] &&
+        cat $d/power/runtime_status      # suspended after a few seconds
+done
+```
+
+Open question: whether the LEDs stay lit while the KLC is suspended.

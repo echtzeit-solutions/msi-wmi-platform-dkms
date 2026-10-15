@@ -1,30 +1,49 @@
 #!/usr/bin/env bash
-# Build/install the pmc_blockers DKMS module and load it at boot. Run with sudo.
+# Install the pmc_blockers DKMS module, a diagnostic that names what keeps an
+# Alder Lake-P PCH out of S0ix (debugfs). Loaded on demand, not at boot.
+#   sudo ./install.sh [--autoload]  install and load now (--autoload: also at every boot)
+#   sudo ./install.sh --uninstall   unload and remove
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/../../lib/common.sh"
 
 PKG=pmc-blockers-dkms
-SRC="$(cd "$(dirname "$0")" && pwd)"
-VER="$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' "$SRC/dkms.conf")"
+LOADCONF=/etc/modules-load.d/pmc-blockers.conf
 
-if [[ $EUID -ne 0 ]]; then echo "Run as root (sudo $0)"; exit 1; fi
-command -v dkms >/dev/null || { echo "Install 'dkms' first"; exit 1; }
+parse_mode "$@"
+need_root "$@"
+need_dkms
 
-echo "==> Installing sources to /usr/src/${PKG}-${VER}"
-rm -rf "/usr/src/${PKG}-${VER}"
-mkdir -p "/usr/src/${PKG}-${VER}"
-cp "$SRC"/{pmc_blockers.c,adlp_counters.h,Makefile,dkms.conf} "/usr/src/${PKG}-${VER}/"
+if [[ $MODE == uninstall ]]; then
+    rm -f "$LOADCONF"
+    modprobe -r pmc_blockers 2>/dev/null || true
+    dkms_purge "$PKG"
+    echo "Removed."
+    exit 0
+fi
 
-echo "==> dkms add/build/install"
-while read -r oldver; do
-    [[ -n "$oldver" ]] && dkms remove -m "$PKG" -v "$oldver" --all </dev/null
-done < <(dkms status "$PKG" 2>/dev/null | sed -n "s|^${PKG}[/, ]*\([0-9][^,: ]*\).*|\1|p" | sort -u)
-dkms add     -m "$PKG" -v "$VER"
-dkms build   -m "$PKG" -v "$VER"
-dkms install -m "$PKG" -v "$VER"
+autoload=0
+for a in "${ARGS[@]}"; do
+    case $a in
+    --autoload) autoload=1 ;;
+    *) die "unknown argument '$a'" ;;
+    esac
+done
+# the module itself only binds on Alder Lake-P with the 8086:51ef Shared SRAM
+is_intel_cpu_model "$INTEL_ALDERLAKE_L" ||
+    die "pmc_blockers only supports Alder Lake-P (CPU model $INTEL_ALDERLAKE_L)"
+need_headers
 
-echo "==> Load at boot: /etc/modules-load.d/pmc-blockers.conf"
-install -m 0644 "$SRC/pmc-blockers.conf" /etc/modules-load.d/pmc-blockers.conf
+VER=$(dkms_conf_version "$here")
+dkms_purge "$PKG"
+dkms_stage "$PKG" "$VER" "$here" pmc_blockers.c adlp_counters.h Makefile dkms.conf
+dkms_deploy "$PKG" "$VER"
 
-echo "==> Loading"
-modprobe pmc_blockers || { echo "modprobe failed; see dmesg (Secure Boot: enroll the DKMS MOK key)"; exit 1; }
-dmesg | grep -E 'pmc_blockers' | tail -2 || true
+if ((autoload)); then
+    step "loading at boot: $LOADCONF"
+    install -m 0644 "$here/pmc-blockers.conf" "$LOADCONF"
+else
+    rm -f "$LOADCONF"
+fi
+load_module pmc_blockers
+echo "Read: sudo cat /sys/kernel/debug/pmc_blockers/last_suspend (after a suspend)"

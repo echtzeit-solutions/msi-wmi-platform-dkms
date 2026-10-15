@@ -69,13 +69,17 @@ ring wrapped: older records of this suspend were overwritten
 
 ## Install / use
 
-```bash
-sudo ./install.sh                          # DKMS + /etc/modules-load.d/pmc-blockers.conf
-sudo modprobe pmc_blockers enable_er=1     # or with energy reporting
-sudo cat /sys/kernel/debug/pmc_blockers/last_suspend
-```
+A diagnostic: it changes nothing about power management, it only reads counters. The installer
+builds and loads it once; it is not loaded at boot unless you ask for it.
 
-Remove: `sudo rm /etc/modules-load.d/pmc-blockers.conf; sudo dkms remove pmc-blockers-dkms/0.3 --all`.
+```bash
+sudo ./install.sh                          # DKMS, load now
+sudo ./install.sh --autoload               # ... and at every boot (/etc/modules-load.d/pmc-blockers.conf)
+sudo modprobe -r pmc_blockers && sudo modprobe pmc_blockers enable_er=1   # with energy reporting
+systemctl suspend                          # then, after waking:
+sudo cat /sys/kernel/debug/pmc_blockers/last_suspend
+sudo ./install.sh --uninstall              # unload and remove
+```
 
 ## Regenerating the name tables
 
