@@ -4,12 +4,12 @@
 # trigger, D-Bus policy, polkit action and service user, the PipeWire pilot
 # drop-in and the SOF V/I capture topology. Needs the RT1316 kernel modules
 # (../rt1316-dkms). Run with sudo:
-#   sudo ./install.sh [--pilot=filter|amp|none] [--silence=continuous|gated] [--force] <speakersafetyd checkout>
+#   sudo ./install.sh [--pilot=amp|filter|none] [--silence=continuous|gated] [--force] <speakersafetyd checkout>
 #   sudo ./install.sh --uninstall <speakersafetyd checkout>
 # The checkout can also come from SPEAKERSAFETYD_SRC (sudo -E or env on the sudo line).
-# --pilot=filter (default): the PipeWire pilot filter in front of the speaker sink.
-# --pilot=amp: the RT1316's own pilot (needs the driver's pilot_tone support);
-#   no pilot filter, as two pilots would beat.
+# --pilot=amp (default): the RT1316's own pilot (needs the driver's pilot_tone
+#   support); no pilot filter, as two pilots would beat.
+# --pilot=filter: the PipeWire pilot filter in front of the speaker sink.
 # --pilot=none (or --no-pilot): the daemon measures on program content and
 #   keeps the volume unlocked without an estimate, like the Windows driver.
 # --silence=continuous (default): the amp's silence detection off, the pilot
@@ -23,7 +23,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/../../lib/common.sh"
 
 parse_mode "$@"
-pilot=filter silence=continuous force=0 src=${SPEAKERSAFETYD_SRC:-}
+pilot=amp silence=continuous force=0 src=${SPEAKERSAFETYD_SRC:-}
 for a in "${ARGS[@]}"; do
     case $a in
     --no-pilot) pilot=none ;;

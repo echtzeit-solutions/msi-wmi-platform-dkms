@@ -58,9 +58,10 @@ Every installer takes no argument to install and `--uninstall` to remove, and ru
    and the PipeWire and WirePlumber drop-ins below. Needs the daemon's source checkout (not
    public yet, see its README):
    `sudo speakersafetyd/install.sh /path/to/speakersafetyd`
-4. **PipeWire / WirePlumber**: `pipewire/ms16v5-spkprot-pilot.conf` (the pilot filter in front
-   of the speaker sink) and `wireplumber/ms16v5-spkprot.conf` (keeps the card visible while the
-   daemon holds the V/I PCM) are installed by step 3. Then, as the desktop user:
+4. **PipeWire / WirePlumber**: `wireplumber/ms16v5-spkprot.conf` (keeps the card visible while
+   the daemon holds the V/I PCM) is installed by step 3. With `--pilot=filter` (the default is
+   the amplifier's own pilot) step 3 also installs `pipewire/ms16v5-spkprot-pilot.conf`, the
+   pilot filter in front of the speaker sink. Then, as the desktop user:
    `systemctl --user restart pipewire wireplumber` and `speakersafetyctl calibrate`.
 
 Reboot (or reload `snd_sof_pci_intel_tgl`) after step 1.

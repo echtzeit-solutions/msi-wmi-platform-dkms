@@ -10,7 +10,7 @@ It needs the RT1316 kernel modules from `../rt1316-dkms` (interlock, silence
 detection and pilot tone switches, V/I sense PCM on device 2).
 
 ```sh
-sudo ./install.sh [--pilot=filter|amp|none] [--silence=continuous|gated] [--force] /path/to/speakersafetyd
+sudo ./install.sh [--pilot=amp|filter|none] [--silence=continuous|gated] [--force] /path/to/speakersafetyd
 systemctl --user restart pipewire wireplumber
 speakersafetyctl calibrate             # once, speakers cold, nothing playing
 speakersafetyctl                       # status
@@ -42,13 +42,13 @@ What gets installed:
 The pilot (17.578 Hz) comes from one of two sources, or there is none
 (`--pilot`); never both, as two pilots at the same frequency beat:
 
-- `--pilot=filter` (default): the speaker sink stays the default and keeps
+- `--pilot=filter`: the speaker sink stays the default and keeps
   its volume; WirePlumber links every stream to it through the pilot filter,
   which mixes in the pilot while the program has signal. The pilot scales with
   the volume, so at low volume it gets too weak for an estimate. Open
   problem: below roughly half volume the estimate reads low (the coil looks
   colder than it is), and at very low volume there is none.
-- `--pilot=amp`: the RT1316 adds its own pilot (the Windows driver's
+- `--pilot=amp` (default): the RT1316 adds its own pilot (the Windows driver's
   PROTECTION_ON, c00b bit 3), about 19 mV after every volume stage, so the
   estimate holds at any volume. Needs the RT1316 driver with the
   `RT1316 Pilot Tone Switch`; the daemon switches it on and the pilot filter is
