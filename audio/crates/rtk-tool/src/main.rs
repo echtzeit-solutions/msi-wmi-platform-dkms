@@ -4,9 +4,11 @@ mod ab_cmd;
 mod amp;
 mod amp_cmd;
 mod capture;
+mod census;
 mod dump;
 mod emit_c;
 mod emit_fw;
+mod eq;
 mod etl_cmd;
 mod inventory;
 mod oracle;
@@ -52,6 +54,22 @@ enum Command {
         /// Only blobs whose name contains this text (case-insensitive).
         #[arg(long)]
         filter: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Classify every blob (vendor, sections, decoded EQ curve, DRC, amp EQ).
+    Census {
+        /// Print the one-row-per-blob TSV instead of the summary.
+        #[arg(long)]
+        tsv: bool,
+        /// Older DAT to compare blob contents with.
+        #[arg(long)]
+        compare: Option<PathBuf>,
+    },
+    /// Decode the EQ sections (RTEQEX*, RTHDAEQ*) of a blob by SSID or name.
+    Eq {
+        /// `1462:131e`, `0x1462131e`, `1462131e`, or a blob name.
+        target: String,
         #[arg(long)]
         json: bool,
     },
@@ -558,6 +576,47 @@ fn amp_command(dat: &std::path::Path, args: &AmpArgs, force_bridge: bool) -> Res
     })
 }
 
+fn census_out(db: &Database<'_>, old: Option<&Database<'_>>, tsv: bool) -> Result<String> {
+    let (rows, removed) = census::census(db, old);
+    if tsv {
+        Ok(census::tsv(&rows))
+    } else {
+        census::summary(&rows, &removed)
+    }
+}
+
+/// Every decoded EQ section of `blobs`, one record per line.
+fn eq_dump(db: &Database<'_>, blobs: &[&Blob], json: bool) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let mut all = Vec::new();
+    for blob in blobs {
+        for s in db.sections(blob) {
+            let Some(sec) = eq::decode(&s.tag, s.payload) else {
+                continue;
+            };
+            writeln!(out, "{} {} {}", blob.name, s.tag, sec.format.name())?;
+            for (i, r) in sec.records.iter().enumerate() {
+                let f = eq::Features::of(r);
+                writeln!(
+                    out,
+                    "  rec{i} mask={:#x} [{}] class={} pilot={:.1} dB  {}",
+                    r.mask,
+                    f.tags().join(","),
+                    f.primary(),
+                    f.pilot_db,
+                    r.describe()
+                )?;
+            }
+            all.push((blob.name.clone(), s.tag.clone(), sec));
+        }
+    }
+    if json {
+        return Ok(serde_json::to_string_pretty(&all)? + "\n");
+    }
+    Ok(out)
+}
+
 /// Loads the tuning database and hands it to `f`.
 fn with_db<R>(path: &std::path::Path, f: impl FnOnce(&Database<'_>) -> Result<R>) -> Result<R> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -571,6 +630,16 @@ fn run(cli: &Cli) -> Result<String> {
         Command::Inventory { filter, json } => {
             with_db(dat, |db| inventory::render(db, filter.as_deref(), *json))
         }
+        Command::Census { tsv, compare } => with_db(dat, |db| {
+            compare.as_ref().map_or_else(
+                || census_out(db, None, *tsv),
+                |old| with_db(old, |old| census_out(db, Some(old), *tsv)),
+            )
+        }),
+        Command::Eq { target, json } => with_db(dat, |db| {
+            let (blobs, _) = resolve(db, target)?;
+            eq_dump(db, &blobs, *json)
+        }),
         Command::Dump { target, json } => with_db(dat, |db| {
             let (blobs, _) = resolve(db, target)?;
             dump::render(db, &blobs, *json)
