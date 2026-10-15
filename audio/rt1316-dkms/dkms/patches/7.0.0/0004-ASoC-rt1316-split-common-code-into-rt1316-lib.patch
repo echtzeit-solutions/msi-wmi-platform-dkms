@@ -27,10 +27,10 @@ Assisted-by: Claude:claude-opus-5-5
  include/sound/rt1316.h        | 42 +++++++++++++++++++++++++++
  sound/soc/codecs/Kconfig      |  4 +++
  sound/soc/codecs/Makefile     |  2 ++
- sound/soc/codecs/rt1316-lib.c | 54 +++++++++++++++++++++++++++++++++++
+ sound/soc/codecs/rt1316-lib.c | 59 +++++++++++++++++++++++++++++++++++
  sound/soc/codecs/rt1316-sdw.c | 39 +------------------------
  sound/soc/codecs/rt1316-sdw.h | 25 +---------------
- 6 files changed, 104 insertions(+), 62 deletions(-)
+ 6 files changed, 109 insertions(+), 62 deletions(-)
  create mode 100644 include/sound/rt1316.h
  create mode 100644 sound/soc/codecs/rt1316-lib.c
 
@@ -122,10 +122,10 @@ index 3ddee52..9b16c8d 100644
  obj-$(CONFIG_SND_SOC_RT1318_SDW)	+= snd-soc-rt1318-sdw.o
 diff --git a/sound/soc/codecs/rt1316-lib.c b/sound/soc/codecs/rt1316-lib.c
 new file mode 100644
-index 0000000..ee830ae
+index 0000000..6db7b26
 --- /dev/null
 +++ b/sound/soc/codecs/rt1316-lib.c
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,59 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +//
 +// rt1316-lib.c -- RT1316 SDCA amplifier transport-independent helpers
@@ -146,13 +146,18 @@ index 0000000..ee830ae
 +	case 0xc000 ... 0xc7b4:
 +	case 0xcf00 ... 0xcf03:
 +	case 0xd101 ... 0xd103:
-+	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_UDMPU21, RT1316_SDCA_CTL_UDMPU_CLUSTER, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_UDMPU21,
++			  RT1316_SDCA_CTL_UDMPU_CLUSTER, 0):
 +	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_FU21, RT1316_SDCA_CTL_FU_MUTE, CH_L):
 +	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_FU21, RT1316_SDCA_CTL_FU_MUTE, CH_R):
-+	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE23, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
-+	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE27, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
-+	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE22, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
-+	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE24, RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE23,
++			  RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE27,
++			  RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE22,
++			  RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
++	case SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, RT1316_SDCA_ENT_PDE24,
++			  RT1316_SDCA_CTL_REQ_POWER_STATE, 0):
 +		return true;
 +	default:
 +		return false;
