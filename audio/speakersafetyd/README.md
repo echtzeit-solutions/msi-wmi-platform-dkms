@@ -3,10 +3,10 @@
 Speaker protection for the RT1316 amp: the daemon is the `msi-ms16v5` branch
 of the speakersafetyd fork (`~/src-laptop/speakersafetyd`); it needs the
 RT1316 kernel modules from `../rt1316-dkms` (interlock, silence detection
-switch, V/I sense PCM on device 2).
+and pilot tone switches, V/I sense PCM on device 2).
 
 ```sh
-sudo ./install.sh [path to the speakersafetyd checkout]
+sudo ./install.sh [--pilot=filter|amp|none] [--silence=continuous|gated] [path to the speakersafetyd checkout]
 systemctl --user restart pipewire wireplumber
 speakersafetyctl calibrate             # once, speakers cold, nothing playing
 speakersafetyctl                       # status
@@ -23,26 +23,42 @@ What gets installed:
 | `/etc/udev/rules.d/95-speakersafetyd.rules` | starts the service when the V/I sense PCM of this machine appears |
 | `/etc/dbus-1/system.d/org.asahilinux.SpeakerSafety1.conf` | status on the system bus (mode, coil temperatures) and `Calibrate` |
 | `/usr/share/polkit-1/actions/org.asahilinux.SpeakerSafety1.policy` | who may calibrate: admin authentication |
-| `/etc/pipewire/pipewire.conf.d/ms16v5-spkprot-pilot.conf` | the pilot filter ("Speaker protection pilot"), a WirePlumber smart filter in front of the speaker sink |
+| `/etc/pipewire/pipewire.conf.d/ms16v5-spkprot-pilot.conf` | `--pilot=filter` only: the pilot filter ("Speaker protection pilot"), a WirePlumber smart filter in front of the speaker sink |
+| `/etc/default/speakersafetyd` | the daemon's pilot source and silence policy (`SPEAKERSAFETYD_ARGS`) |
 | `/etc/wireplumber/wireplumber.conf.d/ms16v5-spkprot.conf` | `alsa.udev.expose-busy`: PipeWire otherwise hides the whole card while the daemon holds hw:PCH,2 |
 
-The speaker sink stays the default and keeps its volume; WirePlumber links
-every stream to it through the pilot filter, which mixes in the pilot while
-the program has signal. The pilot scales with the volume, which does not
-matter for a V/I ratio, and the kernel's cap only matters at high volume,
-where the pilot is strong. Without the pilot (the filter not loaded) the
-daemon gets no estimate and the kernel keeps the speakers at the capped
-Basic level.
+The pilot (17.578 Hz) comes from one of two sources; never both, as two
+pilots at the same frequency beat:
+
+- `--pilot=filter` (default): the speaker sink stays the default and keeps
+  its volume; WirePlumber links every stream to it through the pilot filter,
+  which mixes in the pilot while the program has signal. The pilot scales with
+  the volume, so at low volume it gets too weak for an estimate (bead 8ep.31).
+- `--pilot=amp`: the RT1316 adds its own pilot (the Windows driver's
+  PROTECTION_ON, c00b bit 3), about 19 mV after every volume stage, so the
+  estimate holds at any volume. Needs the RT1316 driver with the
+  `RT1316 Pilot Tone Switch`; the daemon switches it on and the pilot filter is
+  not installed. r0 must be calibrated with this pilot.
+
+Without a pilot (the filter not loaded, or the switch off) the daemon gets no
+estimate and the kernel keeps the speakers at the capped Basic level.
+
+Silence policy (`--silence`): `continuous` (default) keeps the amp's silence
+detection off, so an amp pilot plays through digital silence and the
+estimate stays live. `gated` keeps it on, as Windows does: the amp idles in
+digital silence, the estimate pauses, and the unlock carries over the gap
+and the few seconds the estimate needs to come back.
 
 Calibration: `speakersafetyctl calibrate` plays a quiet 60 Hz keep-alive to
-the default sink (through the pilot filter, which then adds the pilot) and
-asks the daemon to measure.
+the default sink (through the pilot filter, which then adds the pilot, or to
+the amp, which adds its own) and asks the daemon to measure, with silence
+detection off meanwhile.
 The daemon keeps the volume capped meanwhile, waits for the pilot to settle,
 averages 10 s, writes `/var/lib/speakersafetyd/calibration.conf` and applies
 it at once. It refuses within 5 minutes of playback that heated the
 speakers (`--force` overrides) and needs admin authentication (polkit; root
 is always allowed). `--pilot` plays the pilot itself, for a setup without
-the pilot filter.
+the pilot filter; it is refused with the amp pilot.
 
 Status: `speakersafetyctl`, or the D-Bus interface directly:
 
