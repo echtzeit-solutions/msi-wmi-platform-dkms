@@ -21,23 +21,24 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use etl::{Etl, Event, Guid, Kind, Message, Record};
 use hda_bridge::{BridgeLayout, Decoded, Decoder, Transaction, Verb};
+use rtaiodat::{utf16le_units, utf16z_lossy};
 
 /// RTKVHD64 verb/COEF source file.
-pub const VERB_GUID: Guid = Guid::from_fields(
+const VERB_GUID: Guid = Guid::from_fields(
     0xdded_930c,
     0x94d8,
     0xfb68,
     [0x60, 0x1c, 0xbc, 0x62, 0xa7, 0xc7, 0x45, 0x14],
 );
 /// RTKVHD64 RtkAmp/SmartAMP source file (V/I sense, amp scripts).
-pub const AMP_GUID: Guid = Guid::from_fields(
+const AMP_GUID: Guid = Guid::from_fields(
     0x72fe_4ef6,
     0xf764,
     0xb9bd,
     [0xa0, 0x8e, 0x4b, 0xd5, 0xa1, 0x6b, 0xe0, 0xe5],
 );
 /// RTKVHD64 manifest provider (unregistered, no name).
-pub const PROVIDER: Guid = Guid::from_fields(
+const PROVIDER: Guid = Guid::from_fields(
     0x3c9f_ef08,
     0xfa30,
     0x4c6f,
@@ -47,7 +48,7 @@ pub const PROVIDER: Guid = Guid::from_fields(
 /// Source file whose #0xa/#0xb/#0x10 bracket every V/I start/stop with
 /// stream-tag and 48000/2/24/32 arguments: most likely the private capture
 /// DMA (pool tag `PAMD`). Inferred from the trace, not from the decompile.
-pub const DMA_GUID: Guid = Guid::from_fields(
+const DMA_GUID: Guid = Guid::from_fields(
     0x1582_ac8d,
     0x9a3b,
     0x23cc,
@@ -60,19 +61,19 @@ const MSG_COEF_READ: u16 = 0x29;
 
 #[derive(Debug, Clone, Copy, Default, clap::Args)]
 #[expect(clippy::struct_excessive_bools, reason = "independent CLI switches")]
-pub struct Opts {
+struct Opts {
     /// Also list unknown WPP messages and manifest events with their raw arguments.
     #[arg(long)]
-    pub unknown: bool,
+    unknown: bool,
     /// Also list manifest `VerbTransfer` events (first verb of each batch only).
     #[arg(long)]
-    pub etw_verbs: bool,
+    etw_verbs: bool,
     /// List bridge COEF verbs individually as well as the decoded I2C accesses.
     #[arg(long)]
-    pub raw_bridge: bool,
+    raw_bridge: bool,
     /// Print only the record counts.
     #[arg(long = "counts")]
-    pub counts_only: bool,
+    counts_only: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -137,25 +138,12 @@ fn words(args: &[u8]) -> String {
 /// Printable UTF-16LE text somewhere in `args` (WPP `%ws` arguments), if any
 /// run of at least four ASCII characters exists.
 fn utf16_text(args: &[u8]) -> Option<String> {
-    let units: Vec<u16> = args
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .collect();
+    let units: Vec<u16> = utf16le_units(args).collect();
     units
         .split(|&u| !(0x20..0x7f).contains(&u))
         .filter(|run| run.len() >= 4)
         .map(String::from_utf16_lossy)
         .reduce(|a, b| format!("{a}|{b}"))
-}
-
-/// UTF-16LE string at the start of `bytes` (up to NUL).
-fn wstr(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .take_while(|&u| u != 0)
-        .collect();
-    String::from_utf16_lossy(&units)
 }
 
 /// Short name of a 12-bit (or 4-bit) HDA verb.
@@ -240,24 +228,24 @@ fn fmt_txn(t: &Transaction, done: bool) -> String {
 
 /// A decoded trace line.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Line {
-    pub seconds: f64,
-    pub text: String,
+struct Line {
+    seconds: f64,
+    text: String,
 }
 
 /// Turns records into timeline lines and counts.
 #[derive(Debug)]
-pub struct Timeline {
+struct Timeline {
     opts: Opts,
     decoder: Decoder,
     freq: f64,
-    pub counts: BTreeMap<String, usize>,
-    pub lines: Vec<Line>,
+    counts: BTreeMap<String, usize>,
+    lines: Vec<Line>,
 }
 
 impl Timeline {
     #[must_use]
-    pub fn new(layout: &'static BridgeLayout, freq: f64, opts: Opts) -> Self {
+    fn new(layout: &'static BridgeLayout, freq: f64, opts: Opts) -> Self {
         Self {
             opts,
             decoder: Decoder::new(layout),
@@ -394,7 +382,7 @@ impl Timeline {
                 "STREAM new obj {:#x} pin {} {}",
                 arg64(p, 0).unwrap_or(0),
                 arg32(p, 2).unwrap_or(0),
-                wstr(p.get(12..).unwrap_or_default())
+                utf16z_lossy(p.get(12..).unwrap_or_default())
             )),
             202 => Some(format!(
                 "STREAM state obj {:#x} pin {} -> KSSTATE {}",
@@ -436,7 +424,7 @@ impl Timeline {
         }
     }
 
-    pub fn record(&mut self, r: &Record<'_>) {
+    fn record(&mut self, r: &Record<'_>) {
         #[expect(clippy::cast_precision_loss, reason = "display-only time conversion")]
         let t = r.timestamp.unwrap_or(0) as f64 / self.freq;
         match &r.kind {
@@ -467,7 +455,7 @@ impl Timeline {
     }
 
     #[must_use]
-    pub fn render(&self) -> String {
+    fn render(&self) -> String {
         let mut o = String::new();
         let mut counts: Vec<_> = self.counts.iter().collect();
         counts.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
@@ -485,7 +473,7 @@ impl Timeline {
 }
 
 /// Reads and decodes `path`.
-pub fn run(path: &Path, layout: &'static BridgeLayout, opts: Opts) -> Result<String> {
+fn run(path: &Path, layout: &'static BridgeLayout, opts: Opts) -> Result<String> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let etl = Etl::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
     let header = etl.logfile_header();

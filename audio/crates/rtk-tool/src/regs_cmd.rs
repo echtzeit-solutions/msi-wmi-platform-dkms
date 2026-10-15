@@ -1,12 +1,13 @@
 //! `rtk regs`: print the provenance-tagged register maps and annotate register dumps with them.
 
 use anyhow::{Context, Result, bail};
+use hda_bridge::verb::parse_hex;
 use rtk_regs::{Confidence, RegDef, alc274, find, rt1316};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum Chip {
+enum Chip {
     /// RT1316 amplifier registers (byte registers, `c09c`-style addresses).
     Rt1316,
     /// ALC274 NID 0x20 COEFs (16-bit values).
@@ -77,10 +78,19 @@ impl Level {
 
 pub fn command(args: &RegsArgs) -> Result<String> {
     match &args.cmd {
-        RegsCmd::List { chip, min, upstreamable, json } => {
+        RegsCmd::List {
+            chip,
+            min,
+            upstreamable,
+            json,
+        } => {
             let min = min.map_or(Confidence::Unknown, Level::confidence);
             let (chip, upstreamable) = (*chip, *upstreamable);
-            let regs: Vec<&RegDef> = chip.table().iter().filter(|r| r.src.confidence() >= min).collect();
+            let regs: Vec<&RegDef> = chip
+                .table()
+                .iter()
+                .filter(|r| r.src.confidence() >= min)
+                .collect();
             if *json {
                 Ok(serde_json::to_string_pretty(&regs)? + "\n")
             } else {
@@ -88,14 +98,19 @@ pub fn command(args: &RegsArgs) -> Result<String> {
             }
         }
         RegsCmd::Annotate { chip, path, all } => {
-            let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
             annotate(chip.table(), &text, *all)
         }
     }
 }
 
 const fn mark(src: rtk_regs::Sources, upstreamable: bool) -> &'static str {
-    if upstreamable && !src.upstreamable() { " [not upstreamable]" } else { "" }
+    if upstreamable && !src.upstreamable() {
+        " [not upstreamable]"
+    } else {
+        ""
+    }
 }
 
 fn list(regs: &[&RegDef], upstreamable: bool) -> String {
@@ -116,7 +131,11 @@ fn list(regs: &[&RegDef], upstreamable: bool) -> String {
             let _ = writeln!(o, "       seen: {}", seen.join(", "));
         }
         for f in r.fields {
-            let vals: Vec<String> = f.values.iter().map(|v| format!("{}={}", v.value, v.name)).collect();
+            let vals: Vec<String> = f
+                .values
+                .iter()
+                .map(|v| format!("{}={}", v.value, v.name))
+                .collect();
             let _ = writeln!(
                 o,
                 "       [{}:{}] {:<14} {:<12} {}{}{}{}",
@@ -126,8 +145,16 @@ fn list(regs: &[&RegDef], upstreamable: bool) -> String {
                 f.src.confidence().to_string(),
                 f.src,
                 mark(f.src, upstreamable),
-                if f.doc.is_empty() { String::new() } else { format!(" - {}", f.doc) },
-                if vals.is_empty() { String::new() } else { format!(" {{{}}}", vals.join(", ")) },
+                if f.doc.is_empty() {
+                    String::new()
+                } else {
+                    format!(" - {}", f.doc)
+                },
+                if vals.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {{{}}}", vals.join(", "))
+                },
             );
         }
         let _ = writeln!(o, "       evidence: {}", r.evidence);
@@ -137,8 +164,10 @@ fn list(regs: &[&RegDef], upstreamable: bool) -> String {
 
 /// Parses `addr: val` or `addr val` (hex, optional `0x`).
 fn parse_line(line: &str) -> Option<(u32, u32)> {
-    let mut it = line.split(|c: char| c == ':' || c.is_whitespace()).filter(|s| !s.is_empty());
-    let h = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok();
+    let mut it = line
+        .split(|c: char| c == ':' || c.is_whitespace())
+        .filter(|s| !s.is_empty());
+    let h = |s: &str| parse_hex(s.strip_prefix("0x").unwrap_or(s));
     Some((h(it.next()?)?, h(it.next()?)?))
 }
 
@@ -161,12 +190,16 @@ fn annotate(table: &'static [RegDef], text: &str, all: bool) -> Result<String> {
             Some(&(_, lo)) if r.width == 16 && byte_dump => value << 8 | lo,
             _ => value,
         };
-        let note = r
-            .seen
-            .iter()
-            .find(|(_, v)| *v == value)
-            .map_or_else(|| " (value not seen before)".to_string(), |(l, _)| format!(" (= {l})"));
-        let _ = writeln!(o, "{addr:#06x} {:<14} = {value:#06x}{note}  [{}]", r.name, r.src.confidence());
+        let note = r.seen.iter().find(|(_, v)| *v == value).map_or_else(
+            || " (value not seen before)".to_string(),
+            |(l, _)| format!(" (= {l})"),
+        );
+        let _ = writeln!(
+            o,
+            "{addr:#06x} {:<14} = {value:#06x}{note}  [{}]",
+            r.name,
+            r.src.confidence()
+        );
         for fv in r.decode(value) {
             let _ = writeln!(o, "       {fv}");
         }
@@ -191,11 +224,19 @@ mod tests {
 
     #[test]
     fn annotates_power_status() {
-        let out = annotate(rt1316::REGS, "c09c: 71\nc091: 01\nc170: 10\nc171: ec\nffff: 00\n", false).expect("annotate");
+        let out = annotate(
+            rt1316::REGS,
+            "c09c: 71\nc091: 01\nc170: 10\nc171: ec\nffff: 00\n",
+            false,
+        )
+        .expect("annotate");
         assert!(out.contains("VENDOR_ID      = 0x10ec"), "{out}");
         assert!(out.contains("PWR_CTRL"), "{out}");
         assert!(out.contains("SIG[4:4]=0x1"), "{out}");
-        assert!(out.contains("SENSE_EN[4:4]=0x0 (sense output zero)"), "{out}");
+        assert!(
+            out.contains("SENSE_EN[4:4]=0x0 (sense output zero)"),
+            "{out}"
+        );
         assert!(!out.contains("0xffff"), "{out}");
     }
 

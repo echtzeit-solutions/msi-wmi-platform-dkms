@@ -1,4 +1,6 @@
-//! Tests against a local, proprietary `RTAIODAT.DAT` (path in env `RTAIODAT`).
+//! Tests against a local, proprietary `RTAIODAT.DAT` (path in env `RTAIODAT`; one test
+//! needs a newer database from a later driver package in `RTAIODAT_NEW`).
+//! Run with `cargo test -p rtkampi -- --ignored`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -165,7 +167,7 @@ fn razer_legacy_init() {
 }
 
 #[test]
-#[ignore = "needs local RTAIODAT-msupdate DAT"]
+#[ignore = "needs a second, newer RTAIODAT.DAT (from a later Realtek driver package, e.g. via Windows Update) via env RTAIODAT_NEW"]
 fn razer_300e_init_lowers() {
     let path = std::env::var("RTAIODAT_NEW").unwrap_or_else(|_| panic!("set RTAIODAT_NEW"));
     let data = std::fs::read(path).unwrap_or_else(|e| panic!("read: {e}"));

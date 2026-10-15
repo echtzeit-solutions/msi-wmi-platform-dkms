@@ -9,7 +9,7 @@ use rtkampi::Script;
 pub struct Candidate<'d> {
     pub blob: &'d Blob,
     /// Section tag as stored (e.g. `RTKAMPI`, `RTKAMPI1`).
-    pub tag: String,
+    tag: String,
     pub script: Script,
 }
 

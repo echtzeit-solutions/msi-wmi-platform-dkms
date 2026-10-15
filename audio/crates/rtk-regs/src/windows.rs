@@ -61,12 +61,17 @@ pub fn r0_ohm(q24: u32) -> Option<f64> {
 
 /// Converts ohms to the `R0Q24Reciprocal` encoding.
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "R0 of a speaker is a few ohms; the result fits")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "R0 of a speaker is a few ohms; the result fits"
+)]
 pub fn r0_q24(ohm: f64) -> u32 {
     (f64::from(1u32 << 24) / ohm).floor() as u32
 }
 
 /// The values, by key.
+#[rustfmt::skip]
 pub static REGISTRY: &[RegistryValue] = &[
     RegistryValue {
         name: "RSA%x_R0_%ws",
@@ -159,6 +164,7 @@ pub static REGISTRY: &[RegistryValue] = &[
 ];
 
 /// Vendor device IOCTLs (name table in RTKVHD64.sys).
+#[rustfmt::skip]
 pub static IOCTLS: &[(u32, &str, Sources)] = &[
     (0x0022_044c, "IOCTL_AMP_SET_CHANNEL_MAPPING", D.with(X)),
     (0x0022_0450, "IOCTL_AMP_SET_SPEAKER_MUTE", D.with(X)),
@@ -167,6 +173,7 @@ pub static IOCTLS: &[(u32, &str, Sources)] = &[
 
 /// Vendor KS property names used between the service and the driver (calibration bookkeeping,
 /// not part of the V/I data path; VI-SENSE §8).
+#[rustfmt::skip]
 pub static KS_PROPERTIES: &[(&str, Sources)] = &[
     ("PROPERTY_CUSTOMIZED_RTKAMP_PARAMS", D),
     ("PROPERTY_CUSTOMIZED_RTKAMP_STATE", D),

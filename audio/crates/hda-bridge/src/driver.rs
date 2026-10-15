@@ -75,11 +75,7 @@ mod tests {
 
     #[test]
     fn missing_root_is_unbound() {
-        assert!(
-            bound_amps(Path::new("/nonexistent/auxiliary"))
-                .unwrap()
-                .is_empty()
-        );
+        assert_eq!(bound_amps(Path::new("/nonexistent/auxiliary")).unwrap(), []);
     }
 
     #[test]

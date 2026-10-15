@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::{chip_summary, hex_join};
 
 #[derive(Debug, Serialize)]
-struct Row {
+pub struct Row {
     index: u32,
     name: String,
     kind: u32,

@@ -17,11 +17,9 @@ mod regs_cmd;
 mod select;
 mod sentinel;
 mod ssid;
-#[cfg(test)]
-mod testutil;
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
@@ -32,14 +30,9 @@ use rtkampi::{AmpChip, Event, Script};
 #[derive(Debug, Parser)]
 #[command(name = "rtk", version, about)]
 struct Cli {
-    /// Path to RTAIODAT.DAT.
-    #[arg(
-        long,
-        global = true,
-        env = "RTAIODAT",
-        default_value = "data/RTAIODAT.DAT"
-    )]
-    dat: PathBuf,
+    /// Path to the Realtek tuning database RTAIODAT.DAT (see audio/README.md for how to get it).
+    #[arg(long, global = true, env = "RTAIODAT")]
+    dat: Option<PathBuf>,
     /// Drive the bridge even if a kernel driver is bound to an amp (races its `coef_mutex`).
     #[arg(long, global = true)]
     force_bridge: bool,
@@ -338,10 +331,10 @@ fn emit(
 
 /// The amp script for `subsystem` from the DAT and where it came from.
 /// `Ok(None)` when there is no DAT file or no script for the subsystem.
-fn dat_script(dat: &std::path::Path, subsystem: u32) -> Result<Option<(Script, String)>> {
-    if !dat.exists() {
+fn dat_script(dat: Option<&Path>, subsystem: u32) -> Result<Option<(Script, String)>> {
+    let Some(dat) = dat else {
         return Ok(None);
-    }
+    };
     with_db(dat, |db| {
         let blobs: Vec<_> = db.blobs_for_ssid(subsystem).collect();
         let cands = select::candidates(db, &blobs)?;
@@ -425,7 +418,7 @@ fn check_bridge(force: bool) -> Result<()> {
     Ok(())
 }
 
-fn probe(dat: &std::path::Path, args: &ProbeArgs, force_bridge: bool) -> Result<String> {
+fn probe(dat: Option<&Path>, args: &ProbeArgs, force_bridge: bool) -> Result<String> {
     check_bridge(force_bridge)?;
     let device = args.device.clone().map_or_else(probe::find_device, Ok)?;
     let transport = hda_bridge::Hwdep::open(&device)
@@ -496,7 +489,7 @@ fn probe(dat: &std::path::Path, args: &ProbeArgs, force_bridge: bool) -> Result<
 
 /// The tuning `rtk amp` applies: an RTAM file, or built from the DAT script
 /// exactly as `emit-fw` would. Warnings are lines for the report.
-fn amp_tuning(dat: &std::path::Path, args: &AmpArgs) -> Result<(rtam::Tuning, Vec<String>)> {
+fn amp_tuning(dat: Option<&Path>, args: &AmpArgs) -> Result<(rtam::Tuning, Vec<String>)> {
     if let Some(path) = &args.fw {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let tuning =
@@ -507,7 +500,7 @@ fn amp_tuning(dat: &std::path::Path, args: &AmpArgs) -> Result<(rtam::Tuning, Ve
         .target
         .as_deref()
         .context("give --fw or an SSID/name")?;
-    with_db(dat, |db| {
+    with_db(need_dat(dat)?, |db| {
         let (chosen, ssid) = select(db, target, args.pick)?;
         let ssid = ssid.context("need an SSID (give one, or a name that has an SSID range)")?;
         let (tuning, warnings) =
@@ -522,7 +515,7 @@ fn amp_tuning(dat: &std::path::Path, args: &AmpArgs) -> Result<(rtam::Tuning, Ve
     })
 }
 
-fn amp_command(dat: &std::path::Path, args: &AmpArgs, force_bridge: bool) -> Result<String> {
+fn amp_command(dat: Option<&Path>, args: &AmpArgs, force_bridge: bool) -> Result<String> {
     let (tuning, warnings) = amp_tuning(dat, args)?;
     if !args.flags.dry_run {
         check_bridge(force_bridge)?;
@@ -617,30 +610,38 @@ fn eq_dump(db: &Database<'_>, blobs: &[&Blob], json: bool) -> Result<String> {
     Ok(out)
 }
 
+/// The `--dat` path, or an error saying how to supply it.
+fn need_dat(dat: Option<&Path>) -> Result<&Path> {
+    dat.context(
+        "this command needs the Realtek tuning database: pass --dat PATH/RTAIODAT.DAT or set \
+         RTAIODAT (audio/README.md explains where to get the file)",
+    )
+}
+
 /// Loads the tuning database and hands it to `f`.
-fn with_db<R>(path: &std::path::Path, f: impl FnOnce(&Database<'_>) -> Result<R>) -> Result<R> {
+fn with_db<R>(path: &Path, f: impl FnOnce(&Database<'_>) -> Result<R>) -> Result<R> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let db = Database::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
     f(&db)
 }
 
 fn run(cli: &Cli) -> Result<String> {
-    let dat = cli.dat.as_path();
+    let dat = cli.dat.as_deref();
     match &cli.command {
-        Command::Inventory { filter, json } => {
-            with_db(dat, |db| inventory::render(db, filter.as_deref(), *json))
-        }
-        Command::Census { tsv, compare } => with_db(dat, |db| {
+        Command::Inventory { filter, json } => with_db(need_dat(dat)?, |db| {
+            inventory::render(db, filter.as_deref(), *json)
+        }),
+        Command::Census { tsv, compare } => with_db(need_dat(dat)?, |db| {
             compare.as_ref().map_or_else(
                 || census_out(db, None, *tsv),
                 |old| with_db(old, |old| census_out(db, Some(old), *tsv)),
             )
         }),
-        Command::Eq { target, json } => with_db(dat, |db| {
+        Command::Eq { target, json } => with_db(need_dat(dat)?, |db| {
             let (blobs, _) = resolve(db, target)?;
             eq_dump(db, &blobs, *json)
         }),
-        Command::Dump { target, json } => with_db(dat, |db| {
+        Command::Dump { target, json } => with_db(need_dat(dat)?, |db| {
             let (blobs, _) = resolve(db, target)?;
             dump::render(db, &blobs, *json)
         }),
@@ -650,7 +651,7 @@ fn run(cli: &Cli) -> Result<String> {
             events,
             skip_unsupported,
             pick,
-        } => with_db(dat, |db| {
+        } => with_db(need_dat(dat)?, |db| {
             emit(
                 db,
                 target,
@@ -666,7 +667,7 @@ fn run(cli: &Cli) -> Result<String> {
             skip_unsupported,
             pick,
             output,
-        } => with_db(dat, |db| {
+        } => with_db(need_dat(dat)?, |db| {
             let (chosen, ssid) = select(db, target, *pick)?;
             let ssid =
                 ssid.context("emit-fw needs an SSID (give one, or a name that has an SSID range)")?;
@@ -688,7 +689,7 @@ fn run(cli: &Cli) -> Result<String> {
             addr_only,
             show,
             pick,
-        } => with_db(dat, |db| {
+        } => with_db(need_dat(dat)?, |db| {
             let layout = hda_bridge::layout::for_codec(*codec)
                 .ok_or_else(|| anyhow!("no bridge layout for codec {codec:#010x}"))?;
             let (chosen, ssid) = select(db, target, *pick)?;
@@ -749,18 +750,32 @@ fn main() -> std::process::ExitCode {
 mod tests {
     use super::*;
 
+    /// A command run against a bridge with a transaction in flight must refuse
+    /// with [`hda_bridge::Error::BridgeBusy`] instead of touching it.
+    pub fn assert_bridge_busy<T: std::fmt::Debug>(r: Result<T>) {
+        let err = r.expect_err("a busy bridge is refused");
+        assert!(
+            matches!(
+                err.downcast_ref(),
+                Some(hda_bridge::Error::BridgeBusy { .. })
+            ),
+            "{err:#}"
+        );
+    }
+
     /// The named sequences in `rtk_regs::rt1316::seq` (and the kernel table built from them)
-    /// must equal the vendor tuning for 1462:131e. Skipped without the DAT.
+    /// must equal the vendor tuning for 1462:131e:
+    /// `RTAIODAT=path cargo test -p rtk-tool -- --ignored`.
     #[test]
+    #[ignore = "needs a locally extracted RTAIODAT.DAT via env RTAIODAT"]
     fn named_sequences_match_vendor_dat() {
         use rtk_regs::rt1316::seq;
         use rtkampi::BusOp;
 
-        let dat = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/RTAIODAT.DAT");
-        let Some((script, _)) = dat_script(&dat, 0x1462_131e).expect("DAT parses") else {
-            eprintln!("skipped: no {}", dat.display());
-            return;
-        };
+        let dat = PathBuf::from(std::env::var_os("RTAIODAT").expect("set RTAIODAT"));
+        let (script, _) = dat_script(Some(&dat), 0x1462_131e)
+            .expect("DAT parses")
+            .expect("1462:131e has an amp script");
         let writes = |ev: Event| -> Vec<(u32, u8)> {
             script
                 .lowered(ev)
@@ -818,7 +833,7 @@ mod tests {
         };
         assert_eq!(events, [Event::INIT, Event::INIT_POST, Event::PLAY]);
         assert_eq!((codec, pick), (0x10ec_0225, Some(2)));
-        assert_eq!(cli.dat, PathBuf::from("x.dat"));
+        assert_eq!(cli.dat, Some(PathBuf::from("x.dat")));
         assert!(Cli::try_parse_from(["rtk", "emit-c", "t", "--events", "bogus"]).is_err());
     }
 

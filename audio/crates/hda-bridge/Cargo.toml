@@ -1,5 +1,6 @@
 [package]
 name = "hda-bridge"
+description = "Realtek HDA codec I2C bridge: reach smart amps hidden behind the codec vendor-COEF mailbox from userspace"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

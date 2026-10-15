@@ -160,13 +160,16 @@ fn records(data: &[u8], start: usize, count: u32) -> Result<impl Iterator<Item =
         offset: start,
         need: len,
     })?;
-    Ok(table.chunks_exact(RECORD_LEN))
+    Ok(table
+        .as_chunks::<RECORD_LEN>()
+        .0
+        .iter()
+        .map(<[u8; RECORD_LEN]>::as_slice))
 }
 
 /// Field `field` of a record already known to be long enough.
-fn le32(rec: &[u8], field: usize) -> u32 {
-    let b = &rec[field * 4..field * 4 + 4];
-    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+const fn le32(rec: &[u8], field: usize) -> u32 {
+    u32::from_le_bytes(rec.as_chunks::<4>().0[field])
 }
 
 impl<'a> Database<'a> {
@@ -296,14 +299,26 @@ pub struct Sections<'a> {
     pos: usize,
 }
 
+/// UTF-16LE code units of `bytes`; a trailing odd byte is ignored.
+pub fn utf16le_units(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
+}
+
+/// NUL-terminated UTF-16LE string at the start of `bytes`; invalid surrogates
+/// become U+FFFD.
+#[must_use]
+pub fn utf16z_lossy(bytes: &[u8]) -> String {
+    char::decode_utf16(utf16le_units(bytes).take_while(|&u| u != 0))
+        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
 fn decode_tag(raw: &[u8]) -> Option<String> {
-    let tag = String::from_utf16(
-        &raw.chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .take_while(|&u| u != 0)
-            .collect::<Vec<_>>(),
-    )
-    .ok()?;
+    let tag = utf16z_lossy(raw);
     (!tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(tag)
 }
 

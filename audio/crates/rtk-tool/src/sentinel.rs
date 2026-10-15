@@ -28,7 +28,7 @@ pub enum Action {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum Verdict {
+enum Verdict {
     /// Sentinel still present: the amp kept power and state.
     Retained,
     /// Baseline value: re-initialised (or never set).
@@ -40,11 +40,11 @@ pub enum Verdict {
 #[derive(Debug, Serialize)]
 pub struct Report {
     /// The gain register used.
-    pub reg: u32,
-    pub before: u32,
-    pub after: u32,
-    pub verdict: Verdict,
-    pub restore_diff: Vec<CoefDiff>,
+    reg: u32,
+    before: u32,
+    after: u32,
+    verdict: Verdict,
+    restore_diff: Vec<CoefDiff>,
 }
 
 impl Report {
@@ -166,9 +166,10 @@ pub fn run<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::script;
+    use crate::tests::assert_bridge_busy;
+    use hda_bridge::Mock;
     use hda_bridge::testing::SimCodec;
-    use hda_bridge::{Error, Mock};
+    use rtkampi::testutil::script;
 
     const REG: u32 = 0xc012;
     const BASELINE: u32 = 0xef;
@@ -239,11 +240,7 @@ mod tests {
         let sim = SimCodec::alc274_rt1316()
             .with_reg(0x10, REG, BASELINE)
             .busy();
-        let err = act_on(sim, Action::Set).unwrap_err();
-        assert!(matches!(
-            err.downcast_ref::<Error>(),
-            Some(Error::BridgeBusy { .. })
-        ));
+        assert_bridge_busy(act_on(sim, Action::Set));
     }
 
     #[test]

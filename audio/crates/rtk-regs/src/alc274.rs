@@ -138,9 +138,11 @@ pub mod i2c_ctrl {
     }
 }
 
+#[rustfmt::skip]
 const WIDTH: &[ValueDef] = &[val(0, "1 byte", M), val(1, "2 bytes", M), val(3, "4 bytes", M.with(X))];
 
 /// NID 0x20 COEF table.
+#[rustfmt::skip]
 pub static COEFS: &[RegDef] = &[
     RegDef {
         addr: Coef20::ChipRev as u32,
@@ -162,7 +164,7 @@ pub static COEFS: &[RegDef] = &[
         seen: &[("linux idle", 0x0002)],
         fields: &[field("PD_HI", 11, 8, M, "flipping breaks capture (ADC power-down?)")],
         src: M.with(D).with(X),
-        evidence: "regmap/bitexp-2026-10-13 (results-coef.jsonl), RTKVHD64-NAMES §5",
+        evidence: "bit-flip experiment 2026-10-13 (results-coef.jsonl), RTKVHD64-NAMES §5",
     },
     RegDef {
         addr: 0x05,
@@ -173,7 +175,7 @@ pub static COEFS: &[RegDef] = &[
         seen: &[("linux idle", 0x0700)],
         fields: &[field("B7_4", 7, 4, M, "set: speaker drive ~-40 dB, crosstalk")],
         src: M.with(I),
-        evidence: "regmap/bitexp-2026-10-13 (results-coef.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-coef.jsonl)",
     },
     RegDef {
         addr: Coef20::Misc07 as u32,
@@ -187,7 +189,7 @@ pub static COEFS: &[RegDef] = &[
             field("I2S_OUT_CFG", 3, 0, M, "set: no audio reaches the RT1316"),
         ],
         src: M.with(T).with(X),
-        evidence: "ALC274-COEF-VERBS §1.1, regmap/bitexp-2026-10-13 (results-coef.jsonl)",
+        evidence: "ALC274-COEF-VERBS §1.1, bit-flip experiment 2026-10-13 (results-coef.jsonl)",
     },
     RegDef {
         addr: 0x09,
@@ -198,21 +200,21 @@ pub static COEFS: &[RegDef] = &[
         seen: &[("linux idle", 0x0021)],
         fields: &[field("AMP_EN2", 7, 4, M, "flipped: amp standby")],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-coef.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-coef.jsonl)",
     },
     RegDef {
         addr: 0x0d,
         name: "Coef0d",
         access: Access::Mixed,
         width: 16,
-        doc: "Linux idle 0x2420. Writing 1 to bits 7:6 disables the codec's I2S receive (the RT1316 sense return reads zero on ADC 0x07) and LATCHES: the bits stay set whatever is written afterwards. Neither an AFG function reset (verb 0x7ff on NID 0x01), an HDA controller rebind, a shutdown/cold start nor a Windows boot cleared them (the codec keeps its COEF file on standby power); an EC reset (power button held after shutdown) did. Windows was affected the same way: a forced R0 calibration locked to 0 because no sense data arrived (regmap/windows-round4-coef0d-latch.md). Never write them. Bit 5 reads back normally. The latching write was 0x24d0, which also set bit 4, so the triggering bit is not isolated. Upstream calls 0x0d \"Digital Misc control\" on ALC285 (bits 8 and 4 cleared around the HP depop calibration); in Realtek's ALC300/303 combo-jack code bits 7:6 = 01 is headset-detect mode, and unplug clears bits 11:10 before bits 7:6. A CMOS reset after failed POSTs also cleared the latch.",
+        doc: "Linux idle 0x2420. Writing 1 to bits 7:6 disables the codec's I2S receive (the RT1316 sense return reads zero on ADC 0x07) and LATCHES: the bits stay set whatever is written afterwards. Neither an AFG function reset (verb 0x7ff on NID 0x01), an HDA controller rebind, a shutdown/cold start nor a Windows boot cleared them (the codec keeps its COEF file on standby power); an EC reset (power button held after shutdown) did. Windows was affected the same way: a forced R0 calibration locked to 0 because no sense data arrived (Windows test round 4). Never write them. Bit 5 reads back normally. The latching write was 0x24d0, which also set bit 4, so the triggering bit is not isolated. Upstream calls 0x0d \"Digital Misc control\" on ALC285 (bits 8 and 4 cleared around the HP depop calibration); in Realtek's ALC300/303 combo-jack code bits 7:6 = 01 is headset-detect mode, and unplug clears bits 11:10 before bits 7:6. A CMOS reset after failed POSTs also cleared the latch.",
         seen: &[("linux idle", 0x2420), ("latched", 0x24e0)],
         fields: &[
             field("I2S_RX_DIS", 7, 6, M.with(T), "write-1 latch: disables the I2S receive (sense return), on Linux and Windows; cleared only by an EC reset"),
             field("B5", 5, 5, M, "reads back as written"),
         ],
         src: M.with(T),
-        evidence: "regmap/bitexp-2026-10-13 (results-coef.jsonl), regmap/windows-round4-coef0d-latch.md",
+        evidence: "bit-flip experiment 2026-10-13 (results-coef.jsonl), Windows test round 4",
     },
     RegDef {
         addr: Coef20::AmpCtl as u32,
@@ -244,7 +246,7 @@ pub static COEFS: &[RegDef] = &[
             field("B7_4", 7, 4, M, "set: sense data zero"),
         ],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-coef-fast.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-coef-fast.jsonl)",
     },
     RegDef {
         addr: Coef20::LdoCtl as u32,
@@ -366,7 +368,7 @@ pub static COEFS: &[RegDef] = &[
         seen: &[("linux idle", 0xe280), ("amp stuck in standby", 0xe2f0)],
         fields: &[field("AMP_SD_STATUS", 6, 4, M.with(I), "1 while the amp is held in standby (inferred)")],
         src: M.with(I),
-        evidence: "regmap/bitexp-2026-10-13 (results-coef-fast.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-coef-fast.jsonl)",
     },
     RegDef {
         addr: Coef20::SilenceDetect as u32,
@@ -571,10 +573,14 @@ pub mod proc_eq {
     }
 
     const fn b(kind: BandKind, a: u16, m: u16, c: u16) -> Band {
-        Band { kind, idx: [a, m, c] }
+        Band {
+            kind,
+            idx: [a, m, c],
+        }
     }
 
     /// Index layout the vendor driver uses for ALC225/ALC256 (table 0x196050), per NID.
+    #[rustfmt::skip]
     pub static LAYOUT_ALC225_256: &[Band] = &[
         b(BandKind::Shelf1A, 0x03, 0, 0x04),
         b(BandKind::Hi32, 0x05, 0x07, 0x09),
@@ -587,6 +593,7 @@ pub mod proc_eq {
     ];
 
     /// Index layout for ALC255 (table 0x195ff0), per NID.
+    #[rustfmt::skip]
     pub static LAYOUT_ALC255: &[Band] = &[
         b(BandKind::Shelf1A, 0x03, 0, 0x04),
         b(BandKind::Peak, 0x08, 0x09, 0x0a),
@@ -599,14 +606,21 @@ pub mod proc_eq {
 
     /// Q2.13 word to a float.
     #[must_use]
-    #[allow(clippy::cast_possible_wrap, reason = "reinterpreting the 16-bit register as two's complement")]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "reinterpreting the 16-bit register as two's complement"
+    )]
     pub fn q13_to_f64(word: u16) -> f64 {
         f64::from(word as i16) / f64::from(Q13_ONE)
     }
 
     /// Float to Q2.13 the way the driver does (`HwEq_DoubleToQ13`: round half away, saturate).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturated to the i16 range first")]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "saturated to the i16 range first"
+    )]
     pub fn f64_to_q13(x: f64) -> u16 {
         let v = x * f64::from(Q13_ONE);
         if v >= 32766.5 {
@@ -621,6 +635,7 @@ pub mod proc_eq {
     const SRC_CTRL: Sources = X.with(I);
 
     /// Known indices (same on 0x53 and 0x54 unless noted).
+    #[rustfmt::skip]
     pub static COEFS: &[RegDef] = &[
         RegDef {
             addr: 0x00,
@@ -752,8 +767,14 @@ mod tests {
     fn ctrl_decode() {
         let r = find(COEFS, Coef20::I2cCtrl as u32).expect("ctrl");
         let names: Vec<String> = r.decode(0xb037).map(|f| f.to_string()).collect();
-        assert!(names.contains(&"READ[4:4]=0x1 (read)".to_string()), "{names:?}");
-        assert!(names.contains(&"DATA_W[3:2]=0x1 (2 bytes)".to_string()), "{names:?}");
+        assert!(
+            names.contains(&"READ[4:4]=0x1 (read)".to_string()),
+            "{names:?}"
+        );
+        assert!(
+            names.contains(&"DATA_W[3:2]=0x1 (2 bytes)".to_string()),
+            "{names:?}"
+        );
         assert_eq!(r.undocumented_mask(), 0);
     }
 

@@ -133,7 +133,17 @@ pub struct ParseVerbError(String);
 pub fn parse_num(s: &str) -> Option<u32> {
     s.strip_prefix("0x")
         .or_else(|| s.strip_prefix("0X"))
-        .map_or_else(|| s.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
+        .map_or_else(|| s.parse().ok(), parse_hex)
+}
+
+/// Parses bare hex digits (no prefix, no sign, either case); `None` if empty or
+/// wider than 32 bits.
+#[must_use]
+pub fn parse_hex(s: &str) -> Option<u32> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(s, 16).ok()
 }
 
 /// Parses `hda-verb` argument triples such as `0x20 0x500 0x23`.

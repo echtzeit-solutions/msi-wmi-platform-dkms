@@ -233,30 +233,27 @@ struct Reader<'a> {
     pos: usize,
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.pos.checked_add(n).filter(|&e| e <= self.data.len());
-        let Some(end) = end else {
+impl Reader<'_> {
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let Some(&head) = self.data.get(self.pos..).and_then(<[u8]>::first_chunk::<N>) else {
             return Err(Error::Truncated {
                 offset: self.pos,
-                need: n,
+                need: N,
                 len: self.data.len(),
             });
         };
-        let s = &self.data[self.pos..end];
-        self.pos = end;
-        Ok(s)
+        self.pos += N;
+        Ok(head)
     }
     fn u8(&mut self) -> Result<u8, Error> {
-        Ok(self.take(1)?[0])
+        let [b] = self.array()?;
+        Ok(b)
     }
     fn u16(&mut self) -> Result<u16, Error> {
-        let b = self.take(2)?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
+        Ok(u16::from_le_bytes(self.array()?))
     }
     fn u32(&mut self) -> Result<u32, Error> {
-        let b = self.take(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        Ok(u32::from_le_bytes(self.array()?))
     }
 }
 
@@ -430,7 +427,7 @@ impl Tuning {
     /// Any deviation from the format.
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
         let mut r = Reader { data, pos: 0 };
-        let magic: [u8; 4] = r.take(4)?.try_into().map_err(|_| Error::BadMagic([0; 4]))?;
+        let magic: [u8; 4] = r.array()?;
         if magic != MAGIC {
             return Err(Error::BadMagic(magic));
         }
@@ -461,10 +458,7 @@ impl Tuning {
         let addr_bytes = r.u8()?;
         let data_bytes = r.u8()?;
         let n_slaves = usize::from(r.u8()?);
-        let raw: [u8; 4] = r
-            .take(4)?
-            .try_into()
-            .map_err(|_| Error::BadSlaves("short".into()))?;
+        let raw: [u8; 4] = r.array()?;
         if r.u8()? != 0 {
             return Err(Error::ReservedNonZero("header.reserved"));
         }

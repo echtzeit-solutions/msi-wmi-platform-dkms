@@ -13,9 +13,9 @@ use rtkampi::{BusOp, Event, OpKind, Script};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Write {
     /// 7-bit slave address as programmed into the bridge.
-    pub slave: u16,
-    pub addr: u32,
-    pub data: u32,
+    slave: u16,
+    addr: u32,
+    data: u32,
 }
 
 /// Writes of `events` in script order; returns them and a count of other ops.
@@ -75,11 +75,11 @@ pub fn observed(decoded: &[Decoded], dedup: bool) -> Vec<Write> {
 
 #[derive(Debug, Default)]
 pub struct Alignment {
-    pub matched: usize,
+    matched: usize,
     /// Expected writes absent from the capture (index into expected).
-    pub missing: Vec<(usize, Write)>,
+    missing: Vec<(usize, Write)>,
     /// Captured writes the script does not produce (index into observed).
-    pub extra: Vec<(usize, Write)>,
+    extra: Vec<(usize, Write)>,
 }
 
 /// Longest-common-subsequence alignment.

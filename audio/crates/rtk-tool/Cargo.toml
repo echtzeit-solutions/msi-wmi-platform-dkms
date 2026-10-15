@@ -20,12 +20,14 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 nix.workspace = true
-rtaiodat = { path = "../rtaiodat" }
-rtkampi = { path = "../rtkampi" }
-rtam = { path = "../rtam" }
-hda-bridge = { path = "../hda-bridge" }
-etl = { path = "../etl" }
-rtk-regs = { path = "../rtk-regs" }
+thiserror.workspace = true
+rtaiodat.workspace = true
+rtkampi.workspace = true
+rtam.workspace = true
+hda-bridge.workspace = true
+etl.workspace = true
+rtk-regs.workspace = true
 
 [dev-dependencies]
-hda-bridge = { path = "../hda-bridge", features = ["testutil"] }
+hda-bridge = { workspace = true, features = ["testutil"] }
+rtkampi = { workspace = true, features = ["testutil"] }

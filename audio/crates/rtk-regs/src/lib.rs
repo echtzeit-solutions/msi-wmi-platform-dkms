@@ -1,9 +1,15 @@
-//! Register and command maps for the MS-16V5 audio path, with the evidence behind every claim.
+//! Register and command maps for Realtek HDA codecs with a smart amplifier behind the codec's
+//! I2C master, with the evidence behind every claim.
 //!
-//! * [`rt1316`]: the RT1316 smart amplifier behind the codec's I2C master (slave 0x10).
-//! * [`alc274`]: ALC274 vendor COEFs on NID 0x20, the I2C bridge control word, vendor nodes.
-//! * [`vi`]: the RT1316 V/I sense stream as it arrives on codec ADC 0x07.
-//! * [`windows`]: the vendor registry/IOCTL protocol around the amp (for reading Windows state).
+//! * [`rt1316`]: the RT1316 smart amplifier. The register map is the chip's and applies to any
+//!   board with an RT1316 (`SoundWire` or behind an HDA codec); the 7-bit address 0x10 and the
+//!   sequences in [`rt1316::seq`] are the vendor tuning of the MSI GS66 12UHS (1462:131e).
+//! * [`alc274`]: ALC274/ALC225-family vendor COEFs on NID 0x20, the I2C bridge control word and
+//!   vendor nodes; generic to codecs with that bridge, observed on an ALC274.
+//! * [`vi`]: the RT1316 V/I sense stream format (chip-generic); the codec ADC it arrives on
+//!   (0x07) is this board's routing.
+//! * [`windows`]: the Realtek Windows driver's registry/IOCTL protocol around the amp (for
+//!   reading Windows state); generic to that driver family.
 //!
 //! Every register, field and value carries [`Sources`]: which kinds of evidence support it.
 //! [`Sources::confidence`] condenses that into a [`Confidence`], and [`Sources::upstreamable`]
@@ -50,6 +56,7 @@ impl Sources {
     /// Reasoned from patterns in the other evidence; nothing names it.
     pub const INFERRED: Self = Self(1 << 7);
 
+    #[rustfmt::skip]
     const NAMES: [(Self, &'static str); 8] = [
         (Self::MEASURED, "measured"),
         (Self::WIN_TRACE, "win-trace"),
@@ -105,7 +112,10 @@ impl Sources {
 
     /// Names of the kinds present, strongest first.
     pub fn names(self) -> impl Iterator<Item = &'static str> {
-        Self::NAMES.into_iter().filter(move |(s, _)| self.contains(*s)).map(|(_, n)| n)
+        Self::NAMES
+            .into_iter()
+            .filter(move |(s, _)| self.contains(*s))
+            .map(|(_, n)| n)
     }
 }
 
@@ -219,7 +229,11 @@ impl FieldDef {
     #[must_use]
     pub const fn mask(&self) -> u32 {
         let width = self.msb - self.lsb + 1;
-        let ones = if width >= 32 { u32::MAX } else { (1u32 << width) - 1 };
+        let ones = if width >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << width) - 1
+        };
         ones << self.lsb
     }
 
@@ -258,14 +272,22 @@ impl RegDef {
     pub fn decode(&self, value: u32) -> impl Iterator<Item = FieldValue> + '_ {
         self.fields.iter().map(move |f| {
             let v = f.get(value);
-            FieldValue { field: f, value: v, name: f.value_name(v) }
+            FieldValue {
+                field: f,
+                value: v,
+                name: f.value_name(v),
+            }
         })
     }
 
     /// Bits that no field covers.
     #[must_use]
     pub fn undocumented_mask(&self) -> u32 {
-        let all = if self.width >= 32 { u32::MAX } else { (1u32 << self.width) - 1 };
+        let all = if self.width >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << self.width) - 1
+        };
         self.fields.iter().fold(all, |m, f| m & !f.mask())
     }
 }
@@ -310,8 +332,21 @@ pub(crate) mod s {
 }
 
 /// `const` constructor for a field without symbolic values.
-pub(crate) const fn field(name: &'static str, msb: u8, lsb: u8, src: Sources, doc: &'static str) -> FieldDef {
-    FieldDef { name, msb, lsb, doc, values: &[], src }
+pub(crate) const fn field(
+    name: &'static str,
+    msb: u8,
+    lsb: u8,
+    src: Sources,
+    doc: &'static str,
+) -> FieldDef {
+    FieldDef {
+        name,
+        msb,
+        lsb,
+        doc,
+        values: &[],
+        src,
+    }
 }
 
 /// `const` constructor for a field with symbolic values.
@@ -323,7 +358,14 @@ pub(crate) const fn field_v(
     doc: &'static str,
     values: &'static [ValueDef],
 ) -> FieldDef {
-    FieldDef { name, msb, lsb, doc, values, src }
+    FieldDef {
+        name,
+        msb,
+        lsb,
+        doc,
+        values,
+        src,
+    }
 }
 
 /// `const` constructor for a symbolic value.

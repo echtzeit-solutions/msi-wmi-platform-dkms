@@ -33,6 +33,9 @@
 //! section into bus-level [`BusOp`]s, and [`chip`] describes the amp's bridge
 //! widths and identification registers.
 
+#[cfg(any(test, feature = "testutil"))]
+pub mod testutil;
+
 use std::fmt;
 
 use rtk_regs::Sources;
@@ -189,7 +192,10 @@ impl Event {
         } else {
             Sources::NONE
         };
-        if matches!(self.0, 0 | 3 | 4 | 0xd | 0xe | 0x10 | 0x11 | 0x1000..=0x1002) {
+        if matches!(
+            self.0,
+            0 | 3 | 4 | 0xd | 0xe | 0x10 | 0x11 | 0x1000..=0x1002
+        ) {
             s = s.with(Sources::VENDOR_DATA);
         }
         if matches!(self.0, 0 | 3 | 4 | 0x10 | 0x1001) {
@@ -327,9 +333,9 @@ impl OpKind {
     #[must_use]
     pub const fn sources(self) -> Sources {
         match self {
-            Self::Write | Self::DelayMs => {
-                Sources::DECOMPILED.with(Sources::WIN_TRACE).with(Sources::VENDOR_DATA)
-            }
+            Self::Write | Self::DelayMs => Sources::DECOMPILED
+                .with(Sources::WIN_TRACE)
+                .with(Sources::VENDOR_DATA),
             Self::ReadLog(_)
             | Self::ReadLogTagged
             | Self::R0Calibrate
@@ -394,10 +400,9 @@ impl fmt::Display for Op {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (m, reg, val) = (self.kind.mnemonic(), self.reg, self.val);
         match self.kind {
-            OpKind::Write
-            | OpKind::IndirectWrite
-            | OpKind::WriteVar
-            | OpKind::WriteVarPaged => write!(f, "{m} {reg:#x}={val:#x}"),
+            OpKind::Write | OpKind::IndirectWrite | OpKind::WriteVar | OpKind::WriteVarPaged => {
+                write!(f, "{m} {reg:#x}={val:#x}")
+            }
             OpKind::DelayMs if val == 0 => write!(f, "DELAY {reg}ms"),
             OpKind::DelayMs => write!(f, "DELAY {reg}ms val={val:#x}"),
             OpKind::Read(c) | OpKind::ReadLog(c) => write!(f, "{m}{c:x} {reg:#x} val={val:#x}"),
@@ -509,7 +514,7 @@ fn lowered_nth(r: &Record, targets: &[u8], i: usize) -> BusOp {
     }
     match r.op.kind {
         OpKind::Write => write(i, r.op.reg, r.op.val),
-        OpKind::IndirectWrite if i % 2 == 0 => write(i / 2, INDIRECT_INDEX_REG, r.op.reg),
+        OpKind::IndirectWrite if i.is_multiple_of(2) => write(i / 2, INDIRECT_INDEX_REG, r.op.reg),
         OpKind::IndirectWrite => write(i / 2, INDIRECT_VALUE_REG, r.op.val),
         OpKind::DelayMs => BusOp::DelayMs(r.op.reg),
         _ => BusOp::Unsupported(r.op),
@@ -658,8 +663,9 @@ pub fn chip(amp_type: u16) -> Option<&'static AmpChip> {
 }
 
 fn le16(d: &[u8], off: usize) -> Result<u16, Error> {
-    d.get(off..off + 2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    d.get(off..)
+        .and_then(<[u8]>::first_chunk)
+        .map(|&b| u16::from_le_bytes(b))
         .ok_or(Error::Truncated {
             offset: off,
             need: 2,
@@ -667,8 +673,9 @@ fn le16(d: &[u8], off: usize) -> Result<u16, Error> {
 }
 
 fn le32(d: &[u8], off: usize) -> Result<u32, Error> {
-    d.get(off..off + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(off..)
+        .and_then(<[u8]>::first_chunk)
+        .map(|&b| u32::from_le_bytes(b))
         .ok_or(Error::Truncated {
             offset: off,
             need: 4,
@@ -815,13 +822,13 @@ impl Script {
                     offset: o,
                     need: DIR_ENTRY_LEN,
                 })?;
-                let first = usize::from(u16::from_le_bytes([b[2], b[3]]));
+                let first = usize::from(le16(b, 2)?);
                 // Modern: record index; legacy: already a byte offset.
                 let start = match format {
                     Format::Modern => first * RECORD_LEN,
                     Format::Legacy => first,
                 };
-                let event = Event(u32::from_le_bytes([b[4], b[5], b[6], b[7]]));
+                let event = Event(le32(b, 4)?);
                 parse_section(payload, format, start, b[0], b[1], event)
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -905,36 +912,30 @@ impl Script {
 mod tests {
     use super::*;
 
-    fn rec(op: u32, reg: u32, val: u32, cond: u32) -> Vec<u8> {
-        [op, reg, val, cond]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect()
-    }
-
-    /// Header + 2-entry dir (records 1.. start at index 2) + records.
+    /// Header + 2-entry dir (records start at index 2) + records.
     fn synthetic() -> Vec<u8> {
-        let mut p = vec![0u8; HEADER_LEN];
-        p[..2].copy_from_slice(&0x10ec_u16.to_le_bytes());
-        p[4..6].copy_from_slice(&0x1316_u16.to_le_bytes());
-        p[9] = 0x20;
-        p[0xb] = 2;
-        for (s8, rec_idx, ev) in [(0u8, 2u16, 0u32), (0x20, 6, 0x1002)] {
-            p.push(s8);
-            p.push(0);
-            p.extend(rec_idx.to_le_bytes());
-            p.extend(ev.to_le_bytes());
-        }
-        p.resize(32, 0);
-        p.extend(rec(6 | 0x100, u32::from_le_bytes(*b"INIT"), 0, 0));
-        p.extend(rec(1, 0xc001, 0x14, 0));
-        p.extend(rec(3, 10, 0, 3));
-        p.extend(rec(7, 0, 0, 0));
-        p.extend(rec(6, u32::from_le_bytes(*b"C1R0"), 0, 0));
-        p.extend(rec(0x80, 0x3719_3719, 0, 0));
-        p.extend(rec(0x99, 1, 2, 0));
-        p.extend(rec(7, 0, 0, 0));
-        p
+        testutil::payload(
+            0,
+            &[0x20],
+            &[
+                testutil::SectionSpec {
+                    tag: *b"INIT",
+                    flags: 1,
+                    ..testutil::SectionSpec::new(
+                        Event::INIT,
+                        &[[1, 0xc001, 0x14, 0], [3, 10, 0, 3]],
+                    )
+                },
+                testutil::SectionSpec {
+                    slave8: 0x20,
+                    tag: *b"C1R0",
+                    ..testutil::SectionSpec::new(
+                        Event(0x1002),
+                        &[[0x80, 0x3719_3719, 0, 0], [0x99, 1, 2, 0]],
+                    )
+                },
+            ],
+        )
     }
 
     fn op(kind: OpKind, reg: u32, val: u32) -> Op {
@@ -1025,10 +1026,8 @@ mod tests {
     }
 
     fn tag_ab(t: [u8; 4]) -> (u16, u16) {
-        (
-            u16::from_le_bytes([t[0], t[1]]),
-            u16::from_le_bytes([t[2], t[3]]),
-        )
+        let [a0, a1, b0, b1] = t;
+        (u16::from_le_bytes([a0, a1]), u16::from_le_bytes([b0, b1]))
     }
 
     /// Legacy header, 2-entry dir, sections at byte offsets 0x20 and 0x48.
@@ -1279,7 +1278,7 @@ mod tests {
         );
         assert_eq!(rows[2].targets, [(Event::INIT, 2), (Event::POWERON, 9)]);
         assert_eq!(rows[4].targets, [(Event::INIT, 3)]);
-        assert!(s.writes(&[Event::STOP]).is_empty());
+        assert_eq!(s.writes(&[Event::STOP]), []);
     }
 
     #[test]

@@ -150,6 +150,7 @@ pub const DAI_CTRL1_TX: u8 =
 pub const IV_TX_CTRL_TX: u8 = super::iv_tx::SENSE_EN | iv_tx_slot::I_SLOT0 | iv_tx_slot::V_SLOT0;
 
 /// The vendor `INIT`, in the vendor's order. It ends with the amplifier switched on.
+#[rustfmt::skip]
 pub static INIT: &[Write] = &[
     (addr::RESET, 0x01),
     (addr::CLK1, clk1::PLL_IN_BCLK1 | clk1::SYSCLK_MCLK),
@@ -197,15 +198,19 @@ pub static POWER_ON: &[Write] = &[(addr::PWR_CTRL, super::pwr::ON)];
 pub static POWER_OFF: &[Write] = &[(addr::PWR_CTRL, super::pwr::OFF)];
 
 /// `PROTECTION_ON`; the vendor `PROTECTION_OFF` writes the same bytes.
+#[rustfmt::skip]
 pub static PROTECTION: &[Write] =
     &[(addr::CLK_EN2, clk_en2::VENDOR | clk_en2::PROT), (addr::PROT_EN, PROT_EN_ON)];
 
 /// Silence detection off and on again, as the vendor driver's `RtkAmp_SetSilenceDetect` does
 /// around an R0 calibration (measured: both writes are needed).
+#[rustfmt::skip]
 pub static SILENCE_DETECT_OFF: &[Write] = &[(reg::SIL_DET, 0x00), (reg::SIL_DET2, SIL_DET2_OFF)];
+#[rustfmt::skip]
 pub static SILENCE_DETECT_ON: &[Write] = &[(reg::SIL_DET, SIL_DET_EN), (reg::SIL_DET2, 0x00)];
 
 /// `BASIC_MODE`: sense transmit setup and the Basic gain.
+#[rustfmt::skip]
 pub static BASIC_MODE: &[Write] = &[
     (addr::DAI_CTRL1, DAI_CTRL1_TX),
     (addr::IV_TX_CTRL, IV_TX_CTRL_TX),
@@ -214,6 +219,7 @@ pub static BASIC_MODE: &[Write] = &[
 ];
 
 /// `ADVANCE_MODE`: as Basic with the gain 3 dB higher.
+#[rustfmt::skip]
 pub static ADVANCE_MODE: &[Write] = &[
     (addr::DAI_CTRL1, DAI_CTRL1_TX),
     (addr::IV_TX_CTRL, IV_TX_CTRL_TX),
@@ -229,6 +235,7 @@ mod tests {
 
     /// The `INIT` bytes of the vendor tuning for 1462:131e (`rtk fw-dump`), as a fixed
     /// reference for builds without the DAT.
+    #[rustfmt::skip]
     const VENDOR_INIT: &[Write] = &[
         (0x0000, 0x01), (0xc001, 0x14), (0xc003, 0x00), (0xc004, 0x11), (0xc005, 0x00),
         (0xc006, 0x00), (0xc007, 0x11), (0xc008, 0x11), (0xc009, 0x00), (0xc730, 0x06),
@@ -248,8 +255,24 @@ mod tests {
     #[test]
     fn events_match_vendor_bytes() {
         assert_eq!(PROTECTION, &[(0xc00b, 0xbf), (0xc60e, 0x05)]);
-        assert_eq!(BASIC_MODE, &[(0xc090, 0x87), (0xc091, 0x11), (0xc012, 0xef), (0xc013, 0xef)]);
-        assert_eq!(ADVANCE_MODE, &[(0xc090, 0x87), (0xc091, 0x11), (0xc012, 0xf7), (0xc013, 0xf7)]);
+        assert_eq!(
+            BASIC_MODE,
+            &[
+                (0xc090, 0x87),
+                (0xc091, 0x11),
+                (0xc012, 0xef),
+                (0xc013, 0xef)
+            ]
+        );
+        assert_eq!(
+            ADVANCE_MODE,
+            &[
+                (0xc090, 0x87),
+                (0xc091, 0x11),
+                (0xc012, 0xf7),
+                (0xc013, 0xf7)
+            ]
+        );
         assert_eq!(POWER_ON, &[(0xc09c, 0x71)]);
         assert_eq!(POWER_OFF, &[(0xc09c, 0x70)]);
     }
@@ -267,7 +290,11 @@ mod tests {
         for &(reg, val) in INIT.iter().chain(PROTECTION) {
             if let Some(&(_, tested, rw)) = WRITABLE.iter().find(|w| w.0 == reg) {
                 let ro = tested & !rw;
-                assert_eq!(val & ro, 0, "{reg:#06x}={val:#04x} sets read-only bits {ro:#04x}");
+                assert_eq!(
+                    val & ro,
+                    0,
+                    "{reg:#06x}={val:#04x} sets read-only bits {ro:#04x}"
+                );
             }
         }
     }

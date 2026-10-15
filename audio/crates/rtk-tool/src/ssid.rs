@@ -1,32 +1,20 @@
 //! Parsing and formatting of PCI/codec subsystem IDs (`vendor << 16 | device`).
 
-use std::fmt;
+use hda_bridge::verb::parse_hex;
 
 /// Why a string is not an SSID.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
     /// Not one of `1462:131e`, `0x1462131e`, `1462131e`.
+    #[error("\"{0}\" is not an SSID (expected 1462:131e, 0x1462131e or 1462131e)")]
     Malformed(String),
 }
 
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Malformed(s) => write!(
-                f,
-                "\"{s}\" is not an SSID (expected 1462:131e, 0x1462131e or 1462131e)"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ParseError {}
-
 fn hex(s: &str, min: usize, max: usize) -> Option<u32> {
-    if !(min..=max).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(s, 16).ok()
+    (min..=max)
+        .contains(&s.len())
+        .then(|| parse_hex(s))
+        .flatten()
 }
 
 /// Parses `1462:131e`, `0x1462131e` or `1462131e` (case-insensitive hex).

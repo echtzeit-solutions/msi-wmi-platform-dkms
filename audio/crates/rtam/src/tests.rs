@@ -1,5 +1,5 @@
 use super::*;
-use rtkampi::{Format, Op as AOp, Record, Section as AmpSection};
+use rtkampi::testutil::{Rec, SectionSpec, payload, write};
 
 /// Golden file for [`tiny`]; the kernel parser tests can reuse these bytes.
 const GOLDEN: [u8; 128] = [
@@ -257,50 +257,24 @@ fn width_and_slave_checks() {
     assert!(matches!(t.encode(), Err(Error::BadSlaves(_))));
 }
 
-fn rec(kind: OpKind, reg: u32, val: u32) -> Record {
-    Record {
-        op: AOp { kind, reg, val },
-        cond: 0,
-    }
-}
-
-fn synth(sections: Vec<(Event, Vec<Record>)>) -> Script {
-    Script {
-        format: Format::Modern,
-        vendor: 0x10ec,
-        amp_type: 0x1316,
-        variant: 0,
-        amp_count: 2,
-        slaves: vec![0x20, 0x22],
-        sections: sections
-            .into_iter()
-            .map(|(event, records)| AmpSection {
-                event,
-                tag: *b"TEST",
-                flags: 0,
-                dir_flags: 0,
-                slave8: None,
-                records,
-            })
-            .collect(),
-    }
+/// RT1316 script with two amps (7-bit 0x10, 0x11) and one section per `(event, records)`.
+fn synth(sections: &[(Event, &[Rec])]) -> Script {
+    let specs: Vec<_> = sections
+        .iter()
+        .map(|&(e, r)| SectionSpec::new(e, r))
+        .collect();
+    Script::parse(&payload(2, &[0x20, 0x22], &specs)).expect("synthetic payload parses")
 }
 
 #[test]
 fn from_script_synthetic() {
-    let s = synth(vec![
-        (
-            Event::INIT,
-            vec![rec(OpKind::Write, 0xc001, 0x14), rec(OpKind::DelayMs, 5, 0)],
-        ),
-        (Event::PLAY, vec![rec(OpKind::Write, 1, 1)]),
-        (
-            Event::AMP_EXTRAINFO,
-            vec![rec(OpKind::R0Limits, 0x3719_3719, 0)],
-        ),
+    let s = synth(&[
+        (Event::INIT, &[write(0xc001, 0x14), [3, 5, 0, 0]]),
+        (Event::PLAY, &[write(1, 1)]),
+        (Event::AMP_EXTRAINFO, &[[0x80, 0x3719_3719, 0, 0]]),
     ]);
     let (t, warn) = Tuning::from_script(&s, 0x1462_131e, &DEFAULT_EVENTS, false).expect("ok");
-    assert!(warn.is_empty());
+    assert_eq!(warn, [] as [String; 0]);
     assert_eq!((t.addr_bytes, t.data_bytes), (4, 1));
     assert_eq!(t.slaves7, [0x10, 0x11]);
     assert_eq!(
@@ -331,10 +305,7 @@ fn from_script_synthetic() {
 
 #[test]
 fn from_script_unsupported_and_unknown_chip() {
-    let mut s = synth(vec![(
-        Event::INIT,
-        vec![rec(OpKind::Write, 1, 2), rec(OpKind::ReadOcp, 1, 2)],
-    )]);
+    let mut s = synth(&[(Event::INIT, &[write(1, 2), [0x15, 1, 2, 0]])]);
     let err = Tuning::from_script(&s, 1, &[Event::INIT], false).expect_err("unsupported");
     assert!(
         err.to_string().contains("INIT") && err.to_string().contains("OCP"),

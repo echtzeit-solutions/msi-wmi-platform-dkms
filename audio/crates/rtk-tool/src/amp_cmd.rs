@@ -130,21 +130,21 @@ pub fn session<T: Transport, R>(
 
 /// One register the tuning's EVENT sections touch.
 #[derive(Debug, Serialize)]
-pub struct RegRow {
-    pub slave7: u16,
-    pub reg: u32,
-    pub value: u32,
+struct RegRow {
+    slave7: u16,
+    reg: u32,
+    value: u32,
     /// `(event, final value it writes)`.
-    pub targets: Vec<(String, u32)>,
+    targets: Vec<(String, u32)>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Status {
-    pub rows: Vec<RegRow>,
-    pub mode: &'static str,
-    pub power: &'static str,
-    pub protection: &'static str,
-    pub restore_diff: Vec<CoefDiff>,
+    rows: Vec<RegRow>,
+    mode: &'static str,
+    power: &'static str,
+    protection: &'static str,
+    restore_diff: Vec<CoefDiff>,
 }
 
 /// Whether the registers look like the `a` or the `b` event: compared on the
@@ -305,15 +305,15 @@ pub enum OpRow {
 
 #[derive(Debug, Serialize)]
 pub struct Applied {
-    pub event: String,
+    event: String,
     pub ops: Vec<OpRow>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ApplyReport {
-    pub dry_run: bool,
+    dry_run: bool,
     pub events: Vec<Applied>,
-    pub restore_diff: Vec<CoefDiff>,
+    restore_diff: Vec<CoefDiff>,
 }
 
 impl ApplyReport {
@@ -521,8 +521,9 @@ impl Alias {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::assert_bridge_busy;
+    use hda_bridge::Mock;
     use hda_bridge::testing::SimCodec;
-    use hda_bridge::{Error, Mock};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -711,10 +712,12 @@ mod tests {
         let new = s.borrow().clone().busy();
         s.replace(new);
         let (mut b, codec) = open(&s);
-        let err = apply(&mut b, codec, &tuning(), &[Event::ADVANCE_MODE], opts()).unwrap_err();
-        assert!(matches!(
-            err.downcast_ref::<Error>(),
-            Some(Error::BridgeBusy { .. })
+        assert_bridge_busy(apply(
+            &mut b,
+            codec,
+            &tuning(),
+            &[Event::ADVANCE_MODE],
+            opts(),
         ));
     }
 

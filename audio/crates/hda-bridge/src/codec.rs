@@ -5,7 +5,7 @@ use std::io;
 use serde::Serialize;
 
 use crate::transport::Transport;
-use crate::verb::Verb;
+use crate::verb::{Verb, parse_hex};
 
 const GET_PARAMETER: u16 = 0xf00;
 const PARAM_VENDOR_ID: u16 = 0x00;
@@ -26,7 +26,7 @@ pub struct CodecId {
 pub fn parse_proc_codec(text: &str) -> Option<u32> {
     text.lines()
         .find_map(|l| l.strip_prefix("Vendor Id: 0x"))
-        .and_then(|h| u32::from_str_radix(h.trim(), 16).ok())
+        .and_then(|h| parse_hex(h.trim()))
 }
 
 /// Reads the vendor/device and subsystem IDs.

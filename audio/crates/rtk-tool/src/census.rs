@@ -6,15 +6,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use anyhow::Result;
+use hda_bridge::verb::parse_hex;
 use rtaiodat::{Blob, Database, Section};
 use rtkampi::{Event, Script};
 use serde::Serialize;
 
-use crate::eq::{self, EqSection, FS, Features, PILOT_HZ, Sos};
+use rtk_regs::rt1316::PILOT_HZ;
+use rtk_regs::rt1316::eq::{BIQUADS, BQ_STRIDE, IDENTITY, Slot, biquad_bytes, biquad_from_bytes};
+
+use crate::eq::{self, EqSection, FS, Features, Sos, median};
 
 /// Coarse section family, from the tag (case-insensitive prefix).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-pub enum Family {
+enum Family {
     Eq,
     HdaEq,
     Drc,
@@ -59,7 +63,7 @@ impl Family {
     ];
 
     #[must_use]
-    pub fn of(tag: &str) -> Self {
+    fn of(tag: &str) -> Self {
         let upper = tag.to_ascii_uppercase();
         // RTEQVOLEX must win over RTEQEX: longest prefix first.
         Self::PREFIXES
@@ -73,7 +77,7 @@ impl Family {
 /// Vendor from the blob name (prefix word, or a leading 4-hex-digit PCI
 /// vendor ID), else from the SSID vendor ID.
 #[must_use]
-pub fn vendor(name: &str, ssid_vendor: Option<u16>) -> String {
+fn vendor(name: &str, ssid_vendor: Option<u16>) -> String {
     // (prefix, vendor): prefixes of up to two letters must match the whole
     // leading word, longer ones (and any ending in `*`) match its start.
     const NAMES: [(&str, &str); 39] = [
@@ -132,7 +136,8 @@ pub fn vendor(name: &str, ssid_vendor: Option<u16>) -> String {
     }
     let from_hex = name
         .get(..4)
-        .and_then(|h| u16::from_str_radix(h, 16).ok())
+        .and_then(parse_hex)
+        .and_then(|v| u16::try_from(v).ok())
         .map(ssid_vendor_name)
         .filter(|v| *v != "other");
     if let Some(v) = from_hex {
@@ -143,7 +148,7 @@ pub fn vendor(name: &str, ssid_vendor: Option<u16>) -> String {
 
 /// PCI subsystem vendor IDs seen in the DAT.
 #[must_use]
-pub const fn ssid_vendor_name(v: u16) -> &'static str {
+const fn ssid_vendor_name(v: u16) -> &'static str {
     match v {
         0x1043 => "ASUS",
         0x17aa => "Lenovo",
@@ -189,37 +194,24 @@ pub const fn ssid_vendor_name(v: u16) -> &'static str {
 fn drc_enabled(payload: &[u8]) -> Option<(usize, usize)> {
     let body = payload.strip_prefix(b"DrcT")?;
     let rec = body.get(8..)?;
-    let words: Vec<u32> = rec
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect();
-    let recs: Vec<_> = words.chunks_exact(21).collect();
-    Some((recs.iter().filter(|r| r[0] == 1).count(), recs.len()))
+    let recs = rec.as_chunks::<{ 21 * 4 }>().0;
+    let enabled = recs
+        .iter()
+        .filter(|r| r.starts_with(&1u32.to_le_bytes()))
+        .count();
+    Some((enabled, recs.len()))
 }
-
-/// RT1316/RT1318 biquad slots: `(name, first register)`.
-const BQ_SLOTS: [(&str, u32); 8] = [
-    ("L1", 0xc203),
-    ("L2", 0xc217),
-    ("R1", 0xc22b),
-    ("R2", 0xc23f),
-    ("L3", 0xc303),
-    ("L4", 0xc317),
-    ("R3", 0xc32b),
-    ("R4", 0xc33f),
-];
-const Q27: f64 = 134_217_728.0;
 
 /// One programmed amp biquad.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct AmpBiquad {
-    pub slave7: u16,
-    pub slot: &'static str,
-    pub sos: Sos,
+struct AmpBiquad {
+    slave7: u16,
+    slot: &'static str,
+    sos: Sos,
     /// `LP`, `HP`, or `EQ` (anything else), with the -3 dB corner for LP/HP.
-    pub kind: &'static str,
-    pub corner_hz: Option<f64>,
-    pub pilot_db: f64,
+    kind: &'static str,
+    corner_hz: Option<f64>,
+    pilot_db: f64,
 }
 
 impl AmpBiquad {
@@ -245,13 +237,6 @@ impl AmpBiquad {
     }
 }
 
-fn be_word(bytes: &BTreeMap<u32, u8>, base: u32, default: u32) -> Option<i32> {
-    let any = (base..base + 4).any(|a| bytes.contains_key(&a));
-    let d = default.to_be_bytes();
-    let w = [0, 1, 2, 3].map(|i| bytes.get(&(base + i)).copied().unwrap_or(d[i as usize]));
-    any.then(|| i32::from_be_bytes(w))
-}
-
 /// -3 dB corner (relative to the passband) by a 1/48-octave scan.
 fn corner(sos: &Sos, lowpass: bool) -> Option<f64> {
     let pass = if lowpass {
@@ -268,26 +253,23 @@ fn corner(sos: &Sos, lowpass: bool) -> Option<f64> {
     }
 }
 
-fn biquad(
-    slave7: u16,
-    slot: &'static str,
-    base: u32,
-    bytes: &BTreeMap<u32, u8>,
-) -> Option<AmpBiquad> {
-    let words: Vec<Option<i32>> = (0..5)
-        .map(|i| be_word(bytes, base + 4 * i, if i == 0 { 0x0800_0000 } else { 0 }))
-        .collect();
-    if words.iter().all(Option::is_none) {
+/// The biquad in `slot` if the script writes any of its bytes; unwritten bytes keep
+/// their identity (power-on) value.
+fn biquad(slave7: u16, slot: &Slot, bytes: &BTreeMap<u32, u8>) -> Option<AmpBiquad> {
+    let regs = slot.base..slot.base + BQ_STRIDE;
+    if !regs.clone().any(|a| bytes.contains_key(&a)) {
         return None;
     }
-    let c: Vec<f64> = words
-        .iter()
-        .enumerate()
-        .map(|(i, w)| f64::from(w.unwrap_or(if i == 0 { 0x0800_0000 } else { 0 })) / Q27)
-        .collect();
+    let mut image = biquad_bytes(IDENTITY)?;
+    for (b, a) in image.iter_mut().zip(regs) {
+        if let Some(&v) = bytes.get(&a) {
+            *b = v;
+        }
+    }
+    let [b0, b1, b2, a1, a2] = biquad_from_bytes(&image);
     let sos = Sos {
-        b: [c[0], c[1], c[2]],
-        a: [1.0, c[3], c[4]],
+        b: [b0, b1, b2],
+        a: [1.0, a1, a2],
     };
     if sos == Sos::IDENTITY {
         return None;
@@ -303,7 +285,7 @@ fn biquad(
     };
     Some(AmpBiquad {
         slave7,
-        slot,
+        slot: slot.name.strip_prefix("BQ_").unwrap_or(slot.name),
         pilot_db: sos.db(FS, PILOT_HZ),
         sos,
         kind,
@@ -313,24 +295,24 @@ fn biquad(
 
 /// Amp-script facts of one `RTKAMPI` section.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct AmpInfo {
-    pub amp_type: u16,
-    pub amp_count: u8,
-    pub slaves: Vec<u8>,
-    pub events: Vec<String>,
-    pub biquads: Vec<AmpBiquad>,
+struct AmpInfo {
+    amp_type: u16,
+    amp_count: u8,
+    slaves: Vec<u8>,
+    events: Vec<String>,
+    biquads: Vec<AmpBiquad>,
     /// `c261-c270` gain words written.
-    pub gains: bool,
+    gains: bool,
     /// `c380-c3a3` writes, `addr=value`.
-    pub drc: Vec<String>,
+    drc: Vec<String>,
     /// `c200`/`c202` values written (`addr=value@event`).
-    pub eq_ctrl: Vec<String>,
+    eq_ctrl: Vec<String>,
 }
 
 impl AmpInfo {
     /// Worst (most negative) per-channel cascade at the pilot.
     #[must_use]
-    pub fn pilot_db(&self) -> Option<f64> {
+    fn pilot_db(&self) -> Option<f64> {
         let mut per: BTreeMap<(u16, char), f64> = BTreeMap::new();
         for b in &self.biquads {
             let ch = b.slot.chars().next().unwrap_or('?');
@@ -377,9 +359,9 @@ impl AmpInfo {
         let biquads = per_slave
             .iter()
             .flat_map(|(&s, bytes)| {
-                BQ_SLOTS
+                BIQUADS
                     .iter()
-                    .filter_map(move |&(slot, base)| biquad(s, slot, base, bytes))
+                    .filter_map(move |slot| biquad(s, slot, bytes))
             })
             .collect();
         Self {
@@ -403,15 +385,15 @@ impl AmpInfo {
 
 /// The decoded EQ curve of a blob's first `RTEQEX` (or `RTHDAEQ`) section.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct EqInfo {
-    pub tag: String,
-    pub format: eq::Format,
-    pub desc_l: String,
-    pub lr_same: bool,
-    pub second_stage_active: bool,
-    pub features: Features,
-    pub tags: Vec<&'static str>,
-    pub primary: &'static str,
+struct EqInfo {
+    tag: String,
+    format: eq::Format,
+    desc_l: String,
+    lr_same: bool,
+    second_stage_active: bool,
+    features: Features,
+    tags: Vec<&'static str>,
+    primary: &'static str,
 }
 
 impl EqInfo {
@@ -435,22 +417,22 @@ impl EqInfo {
 /// One census row.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Row {
-    pub index: u32,
-    pub name: String,
-    pub vendor: String,
-    pub ssid_vendor: Option<u16>,
-    pub ssids: Vec<String>,
-    pub kind: u32,
+    index: u32,
+    name: String,
+    vendor: String,
+    ssid_vendor: Option<u16>,
+    ssids: Vec<String>,
+    kind: u32,
     /// `same`, `changed`, `new` against the comparison DAT (if given).
-    pub status: Option<&'static str>,
-    pub tags: Vec<String>,
-    pub families: BTreeMap<Family, usize>,
-    pub eq_formats: Vec<eq::Format>,
-    pub eq: Option<EqInfo>,
-    pub hdaeq: Option<EqInfo>,
+    status: Option<&'static str>,
+    tags: Vec<String>,
+    families: BTreeMap<Family, usize>,
+    eq_formats: Vec<eq::Format>,
+    eq: Option<EqInfo>,
+    hdaeq: Option<EqInfo>,
     /// `(enabled, total)` sub-records of the first `RTKHDRC`.
-    pub drc: Option<(usize, usize)>,
-    pub amps: Vec<AmpInfo>,
+    drc: Option<(usize, usize)>,
+    amps: Vec<AmpInfo>,
 }
 
 impl Row {
@@ -459,7 +441,7 @@ impl Row {
     }
 
     #[must_use]
-    pub fn amp_label(&self) -> String {
+    fn amp_label(&self) -> String {
         self.amps
             .first()
             .map(|a| format!("RT{:x}x{}", a.amp_type, a.amp_count))
@@ -468,7 +450,7 @@ impl Row {
 
     /// Any voicing EQ the APO applies (non-flat decoded curve).
     #[must_use]
-    pub fn voiced(&self) -> bool {
+    fn voiced(&self) -> bool {
         self.eq
             .iter()
             .chain(&self.hdaeq)
@@ -704,11 +686,6 @@ fn pct(n: usize, d: usize) -> String {
     }
     let p = (n * 1000 + d / 2) / d;
     format!("{}.{}%", p / 10, p % 10)
-}
-
-fn median(mut v: Vec<f64>) -> Option<f64> {
-    v.sort_by(f64::total_cmp);
-    v.get(v.len() / 2).copied()
 }
 
 /// Statistics summary (Markdown-ish tables).
@@ -1041,11 +1018,11 @@ mod tests {
             .zip(0xc203..)
             .map(|(b, a)| (a, b))
             .collect();
-        let bq = biquad(0x10, "L1", 0xc203, &bytes).unwrap();
+        let bq = biquad(0x10, &BIQUADS[0], &bytes).unwrap();
         assert_eq!(bq.kind, "LP");
         let c = bq.corner_hz.unwrap();
         assert!((2000.0..5000.0).contains(&c), "{c}");
         assert!(bq.pilot_db.abs() < 0.1);
-        assert!(biquad(0x10, "L2", 0xc217, &bytes).is_none());
+        assert!(biquad(0x10, &BIQUADS[1], &bytes).is_none());
     }
 }

@@ -8,7 +8,7 @@ use rtam::{Op, Section, Tuning};
 use rtkampi::Script;
 
 /// `<chip>-hda-<ssid>.bin`, e.g. `rt1316-hda-1462131e.bin`.
-pub fn default_name(script: &Script, ssid: u32) -> String {
+fn default_name(script: &Script, ssid: u32) -> String {
     let chip = script.chip().map_or_else(
         || format!("rt{:x}", script.amp_type),
         |c| c.name.to_ascii_lowercase(),
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn emit_then_dump() {
-        let s = crate::testutil::script(&[
+        let s = rtkampi::testutil::script(&[
             (Event::INIT, &[(0xc001, 0x14)]),
             (Event::POWERON, &[(0xc09c, 0x71)]),
         ]);

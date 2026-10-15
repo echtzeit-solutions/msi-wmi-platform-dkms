@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/rtaiodat", "crates/rtkampi", "crates/hda-bridge", "crates/rtk-tool", "crates/rtam", "crates/spkprot", "crates/etl", "crates/rtk-regs"]
+members = ["crates/rtaiodat", "crates/rtkampi", "crates/hda-bridge", "crates/rtk-tool", "crates/rtam", "crates/etl", "crates/rtk-regs"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
-license = "MIT"
-authors = ["Florian Hänel"]
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+authors = ["Florian Hänel and contributors"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -31,3 +31,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 nix = { version = "0.29", features = ["ioctl", "fs", "term", "signal"] }
+rtaiodat = { path = "crates/rtaiodat" }
+rtkampi = { path = "crates/rtkampi" }
+rtam = { path = "crates/rtam" }
+hda-bridge = { path = "crates/hda-bridge" }
+etl = { path = "crates/etl" }
+rtk-regs = { path = "crates/rtk-regs" }

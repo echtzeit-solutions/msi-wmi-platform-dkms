@@ -11,9 +11,10 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-rtkampi = { path = "../rtkampi" }
+rtkampi.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rtaiodat = { path = "../rtaiodat" }
+rtkampi = { workspace = true, features = ["testutil"] }
+rtaiodat.workspace = true

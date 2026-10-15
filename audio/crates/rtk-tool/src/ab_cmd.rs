@@ -20,7 +20,7 @@ use crate::amp_cmd::{
 
 /// One keypress, or the lack of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
+enum Key {
     /// Apply the event behind slot `a`.
     A,
     /// Apply the event behind slot `b`.
@@ -36,7 +36,7 @@ pub enum Key {
     Eof,
 }
 
-pub trait Keys {
+trait Keys {
     fn next_key(&mut self) -> Key;
 }
 
@@ -50,12 +50,12 @@ pub struct AbOpts {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct AbSummary {
+struct AbSummary {
     /// Event behind key `a`, then key `b`.
-    pub mapping: [Event; 2],
-    pub switches: usize,
-    pub restored: bool,
-    pub restore_mismatches: usize,
+    mapping: [Event; 2],
+    switches: usize,
+    restored: bool,
+    restore_mismatches: usize,
 }
 
 /// Resolves the `ab` arguments: `mode`, or two event names/numbers.
@@ -202,7 +202,7 @@ fn banner(
     clippy::too_many_arguments,
     reason = "bridge, codec, tuning, events, options and the three I/O ends are all distinct inputs"
 )]
-pub fn run_ab<T: Transport>(
+fn run_ab<T: Transport>(
     bridge: &mut Bridge<T>,
     codec: CodecId,
     tuning: &Tuning,
@@ -212,7 +212,7 @@ pub fn run_ab<T: Transport>(
     out: &mut impl Write,
     stop: &AtomicBool,
 ) -> Result<AbSummary> {
-    let physical = [events.0, events.1];
+    let physical: [Event; 2] = events.into();
     if physical.contains(&Event::INIT) {
         bail!("INIT starts with a reset write and cannot be A/B compared");
     }
@@ -382,14 +382,14 @@ extern "C" fn on_signal(_: nix::libc::c_int) {
 /// Terminal in no-echo, non-canonical mode (output processing untouched,
 /// signals disabled so Ctrl-C arrives as a key); the old mode returns on drop.
 #[derive(Debug)]
-pub struct RawTerm {
+struct RawTerm {
     saved: nix::sys::termios::Termios,
 }
 
 impl RawTerm {
     /// # Errors
     /// Stdin is not a terminal or its mode cannot be changed.
-    pub fn enter() -> Result<Self> {
+    fn enter() -> Result<Self> {
         use nix::sys::termios::{
             LocalFlags, SetArg, SpecialCharacterIndices as C, tcgetattr, tcsetattr,
         };
@@ -420,7 +420,7 @@ impl Drop for RawTerm {
 
 /// Keys read from the raw terminal, polling every 100 ms.
 #[derive(Debug, Default)]
-pub struct TermKeys;
+struct TermKeys;
 
 impl Keys for TermKeys {
     fn next_key(&mut self) -> Key {
@@ -788,7 +788,7 @@ mod tests {
         ));
         let (r, out) = run(&bad, &mut Script::new(&[Key::B]), OPTS, MODE);
         assert!(format!("{:#}", r.unwrap_err()).contains("not a RT1316"));
-        assert!(out.is_empty());
+        assert_eq!(out, "");
         assert_eq!(gain(&bad), Some(0xef));
     }
 }

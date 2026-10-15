@@ -138,15 +138,15 @@ impl Guid {
 
 impl fmt::Display for Guid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let b = &self.0;
+        let [a0, a1, a2, a3, b0, b1, c0, c1, d4 @ ..] = self.0;
         write!(
             f,
             "{:08x}-{:04x}-{:04x}-",
-            u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-            u16::from_le_bytes([b[4], b[5]]),
-            u16::from_le_bytes([b[6], b[7]])
+            u32::from_le_bytes([a0, a1, a2, a3]),
+            u16::from_le_bytes([b0, b1]),
+            u16::from_le_bytes([c0, c1])
         )?;
-        for (i, x) in b[8..].iter().enumerate() {
+        for (i, x) in d4.iter().enumerate() {
             if i == 2 {
                 f.write_str("-")?;
             }
@@ -680,7 +680,7 @@ mod tests {
     );
 
     fn pad8(v: &mut Vec<u8>) {
-        while v.len() % 8 != 0 {
+        while !v.len().is_multiple_of(8) {
             v.push(0);
         }
     }
@@ -844,7 +844,7 @@ mod tests {
         ulong32[0..4].copy_from_slice(&0xa000_0010_u32.to_le_bytes());
         let file = buffer(0x1000, 0, &[ulong32, e]);
         let all = Etl::parse(&file).expect("parse").records();
-        assert!(all.errors.is_empty());
+        assert_eq!(all.errors, []);
         assert!(matches!(
             all.records[0].kind,
             Kind::Other {

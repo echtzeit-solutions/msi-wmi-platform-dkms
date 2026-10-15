@@ -97,6 +97,11 @@ pub enum DacVolMode {
     ZeroCrossSoftRamp = 2,
 }
 
+/// Speaker-protection pilot frequency: the tone the amp adds itself with `CLK_EN2` (c00b) bit 3,
+/// and the one the Windows APO (`SEP`) measures R0 at; 48 kHz / 2730.67, i.e. 3 cycles per
+/// 8192 samples.
+pub const PILOT_HZ: f64 = 17.578_125;
+
 /// DAC gain step in dB per code (`DAC_GAIN_L/R`), measured.
 pub const DAC_GAIN_STEP_DB: f32 = 0.375;
 
@@ -107,11 +112,14 @@ pub fn gain_delta_db(from: u8, to: u8) -> f32 {
     (f32::from(to) - f32::from(from)) * DAC_GAIN_STEP_DB
 }
 
+#[rustfmt::skip]
 const CLK_DIV: &[ValueDef] = &[val(0, "/1", B), val(1, "/2", B), val(2, "/4", B), val(3, "/8", B)];
 
+#[rustfmt::skip]
 const ON_OFF_INV: &[ValueDef] = &[val(0, "on", U.with(M)), val(1, "off", U)];
 
 /// The register table.
+#[rustfmt::skip]
 pub static REGS: &[RegDef] = &[
     RegDef {
         addr: addr::RESET,
@@ -377,7 +385,7 @@ pub static REGS: &[RegDef] = &[
             field("B0", 0, 0, M, "no visible effect when cleared"),
         ],
         src: M.with(B).with(V).with(U),
-        evidence: "RT1316-REGISTERS §3, regmap/bitexp-2026-10-13 (results.jsonl, results-round2.jsonl; spectral peaks)",
+        evidence: "RT1316-REGISTERS §3, bit-flip experiment 2026-10-13 (results.jsonl, results-round2.jsonl; spectral peaks)",
     },
     RegDef {
         addr: 0xc008,
@@ -395,7 +403,7 @@ pub static REGS: &[RegDef] = &[
             ]),
         ],
         src: M.with(B).with(V).with(U),
-        evidence: "RT1316-REGISTERS §3, regmap/bitexp-2026-10-13 (spectral peaks of results-round2 captures)",
+        evidence: "RT1316-REGISTERS §3, bit-flip experiment 2026-10-13 (spectral peaks of results-round2 captures)",
     },
     RegDef {
         addr: 0xc009,
@@ -424,7 +432,7 @@ pub static REGS: &[RegDef] = &[
             field("RO", 2, 0, M, "read-only, reads 0"),
         ],
         src: M.with(V),
-        evidence: "RT1316-REGISTERS §3, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+        evidence: "RT1316-REGISTERS §3, bit-flip experiment 2026-10-13 (results-rx.jsonl)",
     },
     RegDef {
         addr: addr::CLK_EN2,
@@ -493,7 +501,7 @@ pub static REGS: &[RegDef] = &[
             field("PLAY_EN0", 0, 0, M, "clear: no audio reaches the amp, sense zero"),
         ],
         src: M.with(V),
-        evidence: "RT1316-REGISTERS §3, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+        evidence: "RT1316-REGISTERS §3, bit-flip experiment 2026-10-13 (results-rx.jsonl)",
     },
     RegDef {
         addr: addr::DAC_VOL_CTL,
@@ -563,7 +571,7 @@ pub static REGS: &[RegDef] = &[
             ]),
         ],
         src: M.with(V).with(U),
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc021,
@@ -574,7 +582,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x13)],
         fields: &[],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc022,
@@ -592,7 +600,7 @@ pub static REGS: &[RegDef] = &[
             field("B2_0", 2, 0, M.with(V), "INIT 0b110; no visible effect when flipped"),
         ],
         src: M.with(V).with(U),
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc023,
@@ -613,7 +621,7 @@ pub static REGS: &[RegDef] = &[
             ]),
         ],
         src: M.with(V).with(U),
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc024,
@@ -624,7 +632,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x13)],
         fields: &[],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc025,
@@ -642,7 +650,7 @@ pub static REGS: &[RegDef] = &[
             field("B2_0", 2, 0, M.with(V), "INIT 0b110; no visible effect when flipped"),
         ],
         src: M.with(V).with(U),
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc031,
@@ -656,7 +664,7 @@ pub static REGS: &[RegDef] = &[
             field("MUTE_R", 2, 2, M, "set: right speaker muted"),
         ],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc033,
@@ -667,7 +675,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x01)],
         fields: &[field("PLAY_DIS", 5, 5, M, "set: no audio reaches the amp")],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc034,
@@ -678,7 +686,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x27)],
         fields: &[field("PLAY_DIS", 7, 7, M, "set: no audio reaches the amp")],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-more-*.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-*.jsonl)",
     },
     RegDef {
         addr: 0xc050,
@@ -689,7 +697,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x80)],
         fields: &[],
         src: V,
-        evidence: "RT1316-REGISTERS §5, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+        evidence: "RT1316-REGISTERS §5, bit-flip experiment 2026-10-13 (results-rx.jsonl)",
     },
     RegDef {
         addr: 0xc051,
@@ -700,7 +708,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x7f)],
         fields: &[],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl / results.jsonl)",
     },
     RegDef {
         addr: 0xc052,
@@ -711,7 +719,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x00)],
         fields: &[],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl / results.jsonl)",
     },
     RegDef {
         addr: 0xc053,
@@ -722,7 +730,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x70)],
         fields: &[],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl / results.jsonl)",
     },
     RegDef {
         addr: 0xc054,
@@ -733,7 +741,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x00)],
         fields: &[],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl / results.jsonl)",
     },
     RegDef {
         addr: 0xc070,
@@ -755,7 +763,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x40)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §5, regmap/bitexp-2026-10-13, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §5, bit-flip experiment 2026-10-13, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc081,
@@ -766,7 +774,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x2f)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §5, regmap/bitexp-2026-10-13, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §5, bit-flip experiment 2026-10-13, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc082,
@@ -777,7 +785,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("c00b bit 3 clear", 0x3b), ("c00b bit 3 set", 0xbb)],
         fields: &[field("PROT_ACTIVE", 7, 7, M.with(I), "reads 1 while CLK_EN2 bit 3 is set; probably a protection-active flag")],
         src: M.with(I),
-        evidence: "regmap/bitexp-2026-10-13 (results.jsonl, variants c00b=af/bf vs b7), regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "bit-flip experiment 2026-10-13 (results.jsonl, variants c00b=af/bf vs b7), regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc083,
@@ -788,7 +796,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x02)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §5, regmap/bitexp-2026-10-13, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §5, bit-flip experiment 2026-10-13, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: addr::DAI_CTRL1,
@@ -807,7 +815,7 @@ pub static REGS: &[RegDef] = &[
             field("TX_V_EN", 0, 0, M, "clear removes the V sense slots"),
         ],
         src: M.with(V).with(T).with(B),
-        evidence: "RT1316-REGISTERS §6, regmap/bitexp-2026-10-13, RT1316-RE-CORROBORATION (RT1308 IV_SENSE = 0x87010000)",
+        evidence: "RT1316-REGISTERS §6, bit-flip experiment 2026-10-13, RT1316-RE-CORROBORATION (RT1308 IV_SENSE = 0x87010000)",
     },
     RegDef {
         addr: addr::IV_TX_CTRL,
@@ -825,7 +833,7 @@ pub static REGS: &[RegDef] = &[
             field("RO", 7, 5, M, "read-only, reads 0"),
         ],
         src: M.with(V).with(T).with(B),
-        evidence: "VI-SENSE §10, RT1316-REGISTERS §6, regmap/bitexp-2026-10-13, RT1316-RE-CORROBORATION",
+        evidence: "VI-SENSE §10, RT1316-REGISTERS §6, bit-flip experiment 2026-10-13, RT1316-RE-CORROBORATION",
     },
     RegDef {
         addr: 0xc093,
@@ -840,7 +848,7 @@ pub static REGS: &[RegDef] = &[
             field("B0", 0, 0, M, "always 1"),
         ],
         src: M.with(V).with(B).with(X).with(T),
-        evidence: "regmap/snapshots-2026-10-13, regmap/RT1316-RE-CORROBORATION.md, winout2 RtkAudioTrace.etl 170.6 s / 176.2 s",
+        evidence: "register snapshots 2026-10-13, regmap/RT1316-RE-CORROBORATION.md, winout2 RtkAudioTrace.etl 170.6 s / 176.2 s",
     },
     RegDef {
         addr: 0xc094,
@@ -854,7 +862,7 @@ pub static REGS: &[RegDef] = &[
             field("SLOT_LO", 2, 0, B.with(M), "3-bit field, live 0; no visible effect when changed"),
         ],
         src: B.with(M),
-        evidence: "RT1316-REGISTERS §6 (rt1318.h:276-279; rt1308.h:38-39), regmap/bitexp-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §6 (rt1318.h:276-279; rt1308.h:38-39), bit-flip experiment 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc09a,
@@ -869,7 +877,7 @@ pub static REGS: &[RegDef] = &[
             field("I_ONLY", 1, 0, M, "set: V dropped, I in all slots at double rate"),
         ],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-more-b.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-b.jsonl)",
     },
     RegDef {
         addr: addr::PWR_CTRL,
@@ -885,7 +893,7 @@ pub static REGS: &[RegDef] = &[
             field("OPT3_1", 3, 1, V.with(U), "write: bits 3 and 1 set by upstream SDW and 5 SKUs; meaning unknown"),
         ],
         src: M.with(V).with(T),
-        evidence: "VI-SENSE §5.3/§7.2, regmap/snapshots-2026-10-13",
+        evidence: "VI-SENSE §5.3/§7.2, register snapshots 2026-10-13",
     },
     RegDef {
         addr: addr::PWR_STATUS,
@@ -899,7 +907,7 @@ pub static REGS: &[RegDef] = &[
             field("PWR_GOOD", 2, 0, M, "per-block power-good flags, all set while on"),
         ],
         src: M.with(V),
-        evidence: "RT1316-REGISTERS §6, regmap/snapshots-2026-10-13",
+        evidence: "RT1316-REGISTERS §6, register snapshots 2026-10-13",
     },
     RegDef {
         addr: 0xc0a0,
@@ -915,7 +923,7 @@ pub static REGS: &[RegDef] = &[
             field("SILENT", 0, 0, M, "set unless a signal plays"),
         ],
         src: M,
-        evidence: "regmap/snapshots-2026-10-13",
+        evidence: "register snapshots 2026-10-13",
     },
     RegDef {
         addr: 0xc0a2,
@@ -933,7 +941,7 @@ pub static REGS: &[RegDef] = &[
             field("B0", 0, 0, M.with(V), "set by INIT; no visible effect when cleared"),
         ],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl)",
     },
     RegDef {
         addr: 0xc0a3,
@@ -958,7 +966,7 @@ pub static REGS: &[RegDef] = &[
             field("I_MODE", 2, 0, M.with(U), "non-zero: I-only sense at double rate"),
         ],
         src: M.with(U),
-        evidence: "regmap/bitexp-2026-10-13 (results-more-b.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-b.jsonl)",
     },
     RegDef {
         addr: addr::VENDOR_ID,
@@ -1057,7 +1065,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x40)],
         fields: &[],
         src: M.with(U),
-        evidence: "RT1316-REGISTERS §9, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc401,
@@ -1068,7 +1076,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x0c)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §9, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc402,
@@ -1079,7 +1087,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x80)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §9, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc404,
@@ -1090,7 +1098,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x80)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §9, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc406,
@@ -1101,7 +1109,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x80)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §9, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc408,
@@ -1112,7 +1120,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x02)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §9, regmap/snapshots-2026-10-13/poll-temp.txt, regmap/bitexp-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, register snapshots 2026-10-13/poll-temp.txt, bit-flip experiment 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc409,
@@ -1123,7 +1131,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0xe1)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §9, regmap/snapshots-2026-10-13/poll-temp.txt, regmap/bitexp-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, register snapshots 2026-10-13/poll-temp.txt, bit-flip experiment 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc40b,
@@ -1134,7 +1142,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x01)],
         fields: &[],
         src: M,
-        evidence: "RT1316-REGISTERS §9, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc40d,
@@ -1145,7 +1153,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x3a)],
         fields: &[],
         src: M.with(X).with(I),
-        evidence: "RT1316-REGISTERS §9, regmap/snapshots-2026-10-13/poll-temp.txt, regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9, register snapshots 2026-10-13/poll-temp.txt, loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc427,
@@ -1167,7 +1175,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x1f)],
         fields: &[],
         src: U.with(M),
-        evidence: "RT1316-REGISTERS §9 (rt1316-sdw.c:174), regmap/loudtest-2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
+        evidence: "RT1316-REGISTERS §9 (rt1316-sdw.c:174), loudness test 2026-10-13, regmap/static/RT1316-PROPOSED-REGDEFS.tsv",
     },
     RegDef {
         addr: 0xc602,
@@ -1182,7 +1190,7 @@ pub static REGS: &[RegDef] = &[
             field("I_CFG", 2, 0, M.with(V).with(U), "7 = normal; other values corrupt the I sense data"),
         ],
         src: M.with(V).with(U),
-        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+        evidence: "RT1316-REGISTERS §10, bit-flip experiment 2026-10-13 (results-rx.jsonl)",
     },
     RegDef {
         addr: 0xc603,
@@ -1197,7 +1205,7 @@ pub static REGS: &[RegDef] = &[
             field("I_CFG", 2, 0, M.with(V).with(U), "7 = normal"),
         ],
         src: M.with(V).with(U),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl)",
     },
     RegDef {
         addr: addr::IV_MIX,
@@ -1230,7 +1238,7 @@ pub static REGS: &[RegDef] = &[
             field("B0", 0, 0, M.with(V), "set by INIT; no visible effect when cleared"),
         ],
         src: M.with(V).with(U),
-        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13",
+        evidence: "RT1316-REGISTERS §10, bit-flip experiment 2026-10-13",
     },
     RegDef {
         addr: 0xc60c,
@@ -1249,7 +1257,7 @@ pub static REGS: &[RegDef] = &[
             field("B0", 0, 0, M.with(V), "set by INIT; no effect when cleared"),
         ],
         src: M.with(V),
-        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13 (results-round2.jsonl)",
+        evidence: "RT1316-REGISTERS §10, bit-flip experiment 2026-10-13 (results-round2.jsonl)",
     },
     RegDef {
         addr: addr::PROT_EN,
@@ -1265,7 +1273,7 @@ pub static REGS: &[RegDef] = &[
             field("B0", 0, 0, M.with(V), "set in every observed value; no effect when cleared at -30 dBFS"),
         ],
         src: M.with(V).with(U).with(T),
-        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13",
+        evidence: "RT1316-REGISTERS §10, bit-flip experiment 2026-10-13",
     },
     RegDef {
         addr: 0xc60f,
@@ -1280,7 +1288,7 @@ pub static REGS: &[RegDef] = &[
             field("GAIN_3DB", 2, 2, M, "set: output ~+3 dB"),
         ],
         src: M,
-        evidence: "regmap/bitexp-2026-10-13 (results-more-b.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-more-b.jsonl)",
     },
     RegDef {
         addr: 0xc612,
@@ -1295,7 +1303,7 @@ pub static REGS: &[RegDef] = &[
             field("B2_1", 2, 1, V, "set by INIT; not flipped individually"),
         ],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13",
+        evidence: "bit-flip experiment 2026-10-13",
     },
     RegDef {
         addr: 0xc614,
@@ -1306,7 +1314,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x20)],
         fields: &[],
         src: V.with(U),
-        evidence: "RT1316-REGISTERS §10, regmap/bitexp-2026-10-13",
+        evidence: "RT1316-REGISTERS §10, bit-flip experiment 2026-10-13",
     },
     RegDef {
         addr: 0xc615,
@@ -1317,7 +1325,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x0a)],
         fields: &[],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl / results.jsonl)",
     },
     RegDef {
         addr: 0xc616,
@@ -1328,7 +1336,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x02)],
         fields: &[],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl / results.jsonl)",
     },
     RegDef {
         addr: 0xc617,
@@ -1339,7 +1347,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x00)],
         fields: &[],
         src: M.with(V),
-        evidence: "regmap/bitexp-2026-10-13 (results-rx.jsonl / results.jsonl)",
+        evidence: "bit-flip experiment 2026-10-13 (results-rx.jsonl / results.jsonl)",
     },
     RegDef {
         addr: 0xc710,
@@ -1350,7 +1358,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("live", 0x17)],
         fields: &[],
         src: B.with(U).with(I),
-        evidence: "RT1316-REGISTERS §11, regmap/bitexp-2026-10-13 (results-c7xx.jsonl)",
+        evidence: "RT1316-REGISTERS §11, bit-flip experiment 2026-10-13 (results-c7xx.jsonl)",
     },
     RegDef {
         addr: 0xc730,
@@ -1361,7 +1369,7 @@ pub static REGS: &[RegDef] = &[
         seen: &[("vendor INIT", 0x06)],
         fields: &[],
         src: M.with(V),
-        evidence: "RT1316-REGISTERS §11, regmap/bitexp-2026-10-13 (results-c7xx.jsonl)",
+        evidence: "RT1316-REGISTERS §11, bit-flip experiment 2026-10-13 (results-c7xx.jsonl)",
     },
     RegDef {
         addr: 0xcf00,
@@ -1397,7 +1405,7 @@ pub static REGS: &[RegDef] = &[
             field("SIL_DET_OFF", 4, 4, M.with(X).with(T), "1 (with SIL_DET bit 7 clear) turns silence detection off: measured, after digital silence a tone below ~62 Hz then reaches the speaker; with silence detection on it stays muted until >= 70 Hz content arrives. Windows sets it during R0 calibration"),
         ],
         src: M.with(X).with(T),
-        evidence: "regmap/snapshots-2026-10-13, regmap/RT1316-RE-CORROBORATION.md",
+        evidence: "register snapshots 2026-10-13, regmap/RT1316-RE-CORROBORATION.md",
     },
     RegDef {
         addr: 0xcf03,
@@ -1458,7 +1466,7 @@ pub static REGS: &[RegDef] = &[
             field("RO", 3, 0, M, "read-only"),
         ],
         src: M.with(V).with(U),
-        evidence: "RT1316-REGISTERS §12, regmap/bitexp-2026-10-13 (results-rx.jsonl)",
+        evidence: "RT1316-REGISTERS §12, bit-flip experiment 2026-10-13 (results-rx.jsonl)",
     },
     RegDef {
         addr: 0xd102,
@@ -1568,6 +1576,7 @@ pub static REGS: &[RegDef] = &[
 
 /// Measured write behaviour from the single-bit experiments: `(address, bits tested, bits that
 /// read back as written)`. Tested bits that did not read back are read-only.
+#[rustfmt::skip]
 pub static WRITABLE: &[(u32, u8, u8)] = &[
     (0xc007, 0xff, 0xff),
     (0xc008, 0xff, 0xff),
@@ -1634,6 +1643,7 @@ pub static WRITABLE: &[(u32, u8, u8)] = &[
 
 /// Registers where every writable bit was flipped during playback with no visible effect on the
 /// speaker drive, the V/I sense data or the status registers (at -48 dBFS effective level).
+#[rustfmt::skip]
 pub const NO_VISIBLE_EFFECT: &[u32] = &[
     0xc014, 0xc015, 0xc016, 0xc017, 0xc021, 0xc024, 0xc030, 0xc032, 0xc050, 0xc051, 0xc052, 0xc053,
     0xc054, 0xc055, 0xc060, 0xc073, 0xc094, 0xc102, 0xc106, 0xc200, 0xc201, 0xc202, 0xc606, 0xc607,
@@ -1641,6 +1651,7 @@ pub const NO_VISIBLE_EFFECT: &[u32] = &[
 ];
 
 /// Multi-byte blocks that are better described as a whole.
+#[rustfmt::skip]
 pub static BLOCKS: &[(u32, u32, &str, crate::Sources)] = &[
     (0x3203, 0x320e, "SoundWire data-port block, upstream readable (rt1318: 0x3203 = SAPU_SM, default 0x01)", U.with(B)),
     (0xc203, 0xc252, "biquads L1 L2 R1 R2: 5 x BE32 Q4.27 (b0 b1 b2 a1 a2) each", V.with(M)),
@@ -1676,6 +1687,7 @@ pub mod eq {
     }
 
     /// Biquad slots, transfer function `(b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2)`.
+    #[rustfmt::skip]
     pub static BIQUADS: &[Slot] = &[
         Slot { base: 0xc203, name: "BQ_L1", src: V.with(M) },
         Slot { base: 0xc217, name: "BQ_L2", src: V.with(I) },
@@ -1689,6 +1701,7 @@ pub mod eq {
 
     /// Q4.27 gain words (BE32), probably pre-L, pre-R, post-L, post-R (RT1308 has
     /// `BQ_PRE_VOL_L/R`, `BQ_POST_VOL_L/R`).
+    #[rustfmt::skip]
     pub static GAINS: &[Slot] = &[
         Slot { base: 0xc261, name: "EQ_GAIN0", src: V.with(I) },
         Slot { base: 0xc265, name: "EQ_GAIN1", src: V.with(I) },
@@ -1697,6 +1710,7 @@ pub mod eq {
     ];
 
     /// 9-byte DRC records: BE16 time, BE16 time, BE16 0, threshold, threshold, mode.
+    #[rustfmt::skip]
     pub static DRC: &[Slot] = &[
         Slot { base: 0xc380, name: "DRC1_L", src: V.with(I) },
         Slot { base: 0xc389, name: "DRC1_R", src: V.with(I) },
@@ -1716,14 +1730,21 @@ pub mod eq {
 
     /// Q4.27 word to a float.
     #[must_use]
-    #[allow(clippy::cast_possible_wrap, reason = "reinterpreting the 32-bit word as two's complement")]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "reinterpreting the 32-bit word as two's complement"
+    )]
     pub fn q4_27_to_f64(word: u32) -> f64 {
         f64::from(word as i32) / f64::from(Q4_27_ONE)
     }
 
     /// Float to a Q4.27 word, rounding to nearest; `None` outside [-16, 16).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "range-checked against i32 first")]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "range-checked against i32 first"
+    )]
     pub fn f64_to_q4_27(x: f64) -> Option<u32> {
         let v = (x * f64::from(Q4_27_ONE)).round();
         if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v) {
@@ -1747,7 +1768,7 @@ pub mod eq {
     pub fn biquad_from_bytes(b: &[u8; BQ_STRIDE as usize]) -> [f64; 5] {
         let mut c = [0.0; 5];
         for (i, x) in c.iter_mut().enumerate() {
-            *x = q4_27_to_f64(u32::from_be_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]));
+            *x = q4_27_to_f64(u32::from_be_bytes(b.as_chunks::<4>().0[i]));
         }
         c
     }
@@ -1758,6 +1779,7 @@ pub mod eq {
 
 /// Register writes that come from upstream's `SoundWire` setup and must not be copied to the I2S
 /// configuration.
+#[rustfmt::skip]
 pub const SDW_ONLY_WRITES: &[(u32, u8)] = &[
     (0x2232, 0x80), (0xc001, 0x45), (0xc00b, 0x30), (0xc00f, 0x01), (0xc050, 0x83), (0xc090, 0xb0),
     (0xc09c, 0x7b), (0xc0a3, 0x71), (0xc0b0, 0x77), (0xc60b, 0x10), (0xd101, 0xf0), (0xd103, 0x9b),
@@ -1788,7 +1810,12 @@ mod tests {
     #[test]
     fn table_sorted_unique_and_fields_fit() {
         for w in REGS.windows(2) {
-            assert!(w[0].addr < w[1].addr, "{:#x} !< {:#x}", w[0].addr, w[1].addr);
+            assert!(
+                w[0].addr < w[1].addr,
+                "{:#x} !< {:#x}",
+                w[0].addr,
+                w[1].addr
+            );
         }
         for r in REGS {
             let mut seen = 0u32;
@@ -1810,7 +1837,13 @@ mod tests {
             let Some(r) = find(REGS, addr) else { continue };
             for f in r.fields.iter().filter(|f| f.name.starts_with("RO")) {
                 let m = u8::try_from(f.mask()).expect("byte register");
-                assert_eq!(m & tested & writable, 0, "{} {} claims RO but bits read back", r.name, f.name);
+                assert_eq!(
+                    m & tested & writable,
+                    0,
+                    "{} {} claims RO but bits read back",
+                    r.name,
+                    f.name
+                );
             }
         }
     }

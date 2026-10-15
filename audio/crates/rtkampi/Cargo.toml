@@ -1,10 +1,15 @@
 [package]
 name = "rtkampi"
+description = "Decoder for RTKAMPI smart-amplifier scripts in the Realtek RTAIODAT.DAT tuning database"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+
+[features]
+# Synthetic payload builder for downstream tests.
+testutil = []
 
 [lints]
 workspace = true
@@ -12,8 +17,8 @@ workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
-rtk-regs = { path = "../rtk-regs" }
+rtk-regs.workspace = true
 
 [dev-dependencies]
-rtaiodat = { path = "../rtaiodat" }
+rtaiodat.workspace = true
 serde_json.workspace = true

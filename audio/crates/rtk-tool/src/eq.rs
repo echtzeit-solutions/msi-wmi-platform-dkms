@@ -12,16 +12,15 @@
 
 use std::f64::consts::PI;
 
+use rtk_regs::rt1316::PILOT_HZ;
 use serde::Serialize;
 
-/// Speaker protection pilot frequency (APO `SEP`), see `SPKPROT-R0.md`.
-pub const PILOT_HZ: f64 = 17.578_125;
 /// Rate the curves are evaluated at.
 pub const FS: f64 = 48_000.0;
 
 /// Filter type of one band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum BandKind {
+enum BandKind {
     Peak,
     LowShelf,
     HighShelf,
@@ -45,7 +44,7 @@ impl BandKind {
     }
 
     #[must_use]
-    pub const fn short(self) -> &'static str {
+    const fn short(self) -> &'static str {
         match self {
             Self::Peak => "PK",
             Self::LowShelf => "LS",
@@ -59,28 +58,28 @@ impl BandKind {
 
 /// One parametric band as stored (integers) plus its decoded type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Band {
-    pub enabled: bool,
-    pub kind: BandKind,
+struct Band {
+    enabled: bool,
+    kind: BandKind,
     /// 0.01 dB.
-    pub gain_cdb: i32,
-    pub freq_hz: i32,
+    gain_cdb: i32,
+    freq_hz: i32,
     /// Bandwidth in Hz for peaks; ignored by the other types.
-    pub bw_hz: i32,
+    bw_hz: i32,
     /// LPF/HPF order (1 or 2).
-    pub order: u8,
+    order: u8,
 }
 
 impl Band {
     /// Quality factor of a peak (`f / bw`).
     #[must_use]
-    pub fn q(&self) -> Option<f64> {
+    fn q(&self) -> Option<f64> {
         (self.bw_hz > 0).then(|| f64::from(self.freq_hz) / f64::from(self.bw_hz))
     }
 
     /// Whether the APO would design this band (its range checks, at 48 kHz).
     #[must_use]
-    pub fn valid(&self) -> bool {
+    fn valid(&self) -> bool {
         let freq_ok =
             self.freq_hz > 0 && self.freq_hz <= 20_000 && f64::from(self.freq_hz) < FS / 2.0;
         let gain_ok = (-3600..=1200).contains(&self.gain_cdb);
@@ -94,7 +93,7 @@ impl Band {
 
     /// Active: enabled, valid, and not an identity (0 dB peak/shelf).
     #[must_use]
-    pub fn active(&self) -> bool {
+    fn active(&self) -> bool {
         self.enabled
             && self.valid()
             && (matches!(self.kind, BandKind::LowPass | BandKind::HighPass) || self.gain_cdb != 0)
@@ -102,7 +101,7 @@ impl Band {
 
     /// Second-order sections `(b, a)` with `a[0] = 1`, at `fs`.
     #[must_use]
-    pub fn sections(&self, fs: f64) -> Vec<Sos> {
+    fn sections(&self, fs: f64) -> Vec<Sos> {
         if !self.active() {
             return Vec::new();
         }
@@ -241,15 +240,15 @@ pub struct Record {
     pub mask: u32,
     /// `EQEX`/`RTHDAEQ` stage 0 (mask bit 0): first-order low shelf of
     /// `pre_gain` 0.01 dB at `x` Hz (inferred, see the doc).
-    pub pre_gain_cdb: Option<i32>,
-    pub x_hz: Option<i32>,
+    pre_gain_cdb: Option<i32>,
+    x_hz: Option<i32>,
     /// `EQEX`/`RTHDAEQ` words 30/31: HPF slope (0 off, -20 first order,
     /// < -20 second order, in the APO's thresholds) and corner (inferred).
-    pub hpf_slope: Option<i32>,
-    pub hpf_hz: Option<i32>,
-    pub bands: Vec<Band>,
+    hpf_slope: Option<i32>,
+    hpf_hz: Option<i32>,
+    bands: Vec<Band>,
     /// Words after the bands that are not decoded.
-    pub tail: Vec<i32>,
+    tail: Vec<i32>,
 }
 
 impl Record {
@@ -343,8 +342,10 @@ impl EqSection {
 
 fn words(bytes: &[u8]) -> Vec<i32> {
     bytes
-        .chunks_exact(4)
-        .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| i32::from_le_bytes(c))
         .collect()
 }
 
@@ -423,9 +424,9 @@ pub fn decode(tag: &str, payload: &[u8]) -> Option<EqSection> {
     if !upper.starts_with("RTEQEX") || payload.len() < 8 {
         return None;
     }
-    let (magic, body) = payload.split_at(4);
-    let declared = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-    let body = &body[4..];
+    let (magic, rest) = payload.split_first_chunk::<4>()?;
+    let (declared, body) = rest.split_first_chunk::<4>()?;
+    let declared = u32::from_le_bytes(*declared);
     if usize::try_from(declared).ok()? != body.len() {
         return None;
     }
@@ -456,27 +457,27 @@ pub fn decode(tag: &str, payload: &[u8]) -> Option<EqSection> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Features {
     /// Median of the response over 300 Hz-3 kHz (absolute dB).
-    pub ref_db: f64,
+    ref_db: f64,
     /// Absolute response at the 17.578 Hz pilot.
     pub pilot_db: f64,
-    pub at_20: f64,
-    pub at_60: f64,
+    at_20: f64,
+    at_60: f64,
     /// Largest boost in 40-250 Hz.
     pub bass_max: f64,
     /// Largest boost / deepest cut in 2-12 kHz.
     pub treble_max: f64,
-    pub treble_min: f64,
-    pub at_14k: f64,
+    treble_min: f64,
+    at_14k: f64,
     /// Lowest frequency (scanning down from 300 Hz) still within -3 dB.
     pub low_corner_hz: Option<f64>,
     /// Peak bands with cut >= 3 dB and Q >= 4.
-    pub notches: usize,
+    notches: usize,
     /// Peak bands with cut >= 3 dB, Q < 4, centre 250 Hz-4 kHz.
-    pub mid_cuts: usize,
+    mid_cuts: usize,
     /// Max |response| over 20 Hz-20 kHz (absolute).
-    pub max_abs: f64,
+    max_abs: f64,
     /// Highest explicit high-pass corner (HP band or `EQEX` HPF), Hz.
-    pub hpf_hz: Option<i32>,
+    hpf_hz: Option<i32>,
 }
 
 /// 1/12-octave grid 20 Hz-20 kHz.
@@ -484,9 +485,10 @@ fn grid() -> impl Iterator<Item = f64> {
     (0..=120).map(|i| 20.0 * (f64::from(i) / 12.0).exp2())
 }
 
-fn median(mut v: Vec<f64>) -> f64 {
+/// Upper median; `None` for an empty set.
+pub fn median(mut v: Vec<f64>) -> Option<f64> {
     v.sort_by(f64::total_cmp);
-    v.get(v.len() / 2).copied().unwrap_or(0.0)
+    v.get(v.len() / 2).copied()
 }
 
 impl Features {
@@ -499,7 +501,8 @@ impl Features {
                 .filter(|f| (300.0..=3000.0).contains(f))
                 .map(h)
                 .collect(),
-        );
+        )
+        .unwrap_or(0.0);
         let rel = |f: f64| h(f) - ref_db;
         let over = |lo: f64, hi: f64| grid().filter(move |f| (lo..=hi).contains(f)).map(rel);
         let low_corner_hz = grid()

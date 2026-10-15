@@ -244,6 +244,7 @@ dependencies = [
  "rtkampi",
  "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -298,13 +299,6 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
-]
-
-[[package]]
-name = "spkprot"
-version = "0.1.0"
-dependencies = [
- "thiserror",
 ]
 
 [[package]]

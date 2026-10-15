@@ -37,9 +37,9 @@ pub fn find_device() -> Result<PathBuf> {
 #[derive(Debug, Serialize)]
 pub struct Inspection {
     pub codec: CodecId,
-    pub layout: &'static str,
-    pub coefs: Vec<(u16, u16)>,
-    pub ctrl_busy: bool,
+    layout: &'static str,
+    coefs: Vec<(u16, u16)>,
+    ctrl_busy: bool,
 }
 
 /// Identification plus bridge COEF snapshot; never starts a transaction.
@@ -72,21 +72,21 @@ pub fn restore_note(diff: &[CoefDiff]) -> Option<String> {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SlaveResult {
-    pub slave7: u16,
-    pub vendor: Option<u32>,
-    pub device: Option<u32>,
+struct SlaveResult {
+    slave7: u16,
+    vendor: Option<u32>,
+    device: Option<u32>,
     /// Control COEF after the ID reads (status bits for diagnosis).
-    pub ctrl_after: u16,
-    pub error: Option<String>,
+    ctrl_after: u16,
+    error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Scan {
-    pub chip: &'static str,
-    pub slaves: Vec<SlaveResult>,
+    chip: &'static str,
+    slaves: Vec<SlaveResult>,
     /// Bridge COEFs that differ after the restore, control excluded.
-    pub restore_diff: Vec<CoefDiff>,
+    restore_diff: Vec<CoefDiff>,
 }
 
 /// Slaves to try: the script's amps plus the chip's driver scan range.
@@ -154,24 +154,24 @@ pub fn scan<T: Transport>(
 
 /// One amp register the scripts write, its targets and its current value.
 #[derive(Debug, Serialize)]
-pub struct RegRow {
+struct RegRow {
     #[serde(flatten)]
-    pub target: RegTargets,
-    pub current: Option<u32>,
+    target: RegTargets,
+    current: Option<u32>,
 }
 
 impl RegRow {
     /// The current value differs from the first (usually INIT) target.
     #[must_use]
-    pub fn differs(&self) -> bool {
+    fn differs(&self) -> bool {
         self.current != self.target.targets.first().map(|t| t.1)
     }
 }
 
 #[derive(Debug, Serialize)]
 pub struct RegDump {
-    pub rows: Vec<RegRow>,
-    pub restore_diff: Vec<CoefDiff>,
+    rows: Vec<RegRow>,
+    restore_diff: Vec<CoefDiff>,
 }
 
 /// Reads the current value of every register `script` writes for `events`.
@@ -362,10 +362,11 @@ fn render(p: &Probe) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::script;
+    use crate::tests::assert_bridge_busy;
     use hda_bridge::testing::SimCodec;
     use hda_bridge::verb::CoefVerb;
     use hda_bridge::{Mock, Verb};
+    use rtkampi::testutil::script;
 
     fn open(sim: SimCodec) -> (Bridge<Mock<impl FnMut(Verb) -> u32>>, Inspection) {
         inspect(Mock::new(sim.into_fn())).unwrap()
@@ -466,11 +467,7 @@ mod tests {
     fn refuses_busy_bridge() {
         let (mut bridge, ins) = open(SimCodec::alc274_rt1316().busy());
         assert!(ins.ctrl_busy);
-        let err = scan(&mut bridge, rtkampi::chip(0x1316).unwrap(), &[0x10]).unwrap_err();
-        assert!(matches!(
-            err.downcast_ref::<Error>(),
-            Some(Error::BridgeBusy { .. })
-        ));
+        assert_bridge_busy(scan(&mut bridge, rtkampi::chip(0x1316).unwrap(), &[0x10]));
     }
 
     #[test]
