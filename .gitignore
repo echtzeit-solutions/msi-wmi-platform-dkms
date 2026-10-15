@@ -23,3 +23,6 @@ __pycache__/
 *.gate.lock*
 # not a kbuild artefact: the DKMS package's module list
 !audio/rt1316-dkms/dkms/Kbuild.modules
+
+# personal lab tooling and raw experiment data (not published)
+/lab/

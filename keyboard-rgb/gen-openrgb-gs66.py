@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Generate OpenRGB C arrays for the GS66 (SteelSeries KLC, 1038:113a) from gs66-keymap.json.
+"""Generate OpenRGB C arrays for the GS66 (SteelSeries KLC, 1038:113a) from msi-klc/data/msi-layouts.json.
+
+The GS66 keymap is MSI Center's GE73Keys table minus reserved slots and the numpad/NumLock
+(the 15" GS66 has none). Output goes to openrgb-plugin/openrgb-gs66-arrays.h.
 
 Emits:
   - msi_gs66_klc_leds[]        : {KEY_EN_* name, hid}  (per-key control; HID codes are authoritative)
   - msi_gs66_klc_matrix_map[H][W] : physical grid of indices into leds[] (NA = gap)
 
-The HID usage codes in gs66-keymap.json are identical to OpenRGB's existing msi_raider_a18_klc_leds
+The HID usage codes in GE73Keys are identical to OpenRGB's existing msi_raider_a18_klc_leds
 table, so each key maps 1:1 onto a KEY_EN_* constant (RGBControllerKeyNames.h).
 
 NOTE: leds[] (name+hid) is hardware-authoritative. The matrix_map PHYSICAL positions are a best-effort
@@ -15,7 +18,19 @@ affects the on-screen grid, never per-key control correctness).
 import json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KM = json.load(open(os.path.join(HERE, "gs66-keymap.json")))["keys"]
+LAYOUTS = os.path.join(HERE, "msi-klc", "data", "msi-layouts.json")
+OUT = os.path.join(HERE, "openrgb-plugin", "openrgb-gs66-arrays.h")
+
+
+def gs66_keymap():
+    """CLK name -> HID usage for the keys physically present on the GS66."""
+    with open(LAYOUTS) as f:
+        ge73 = json.load(f)["keymaps"]["GE73Keys"]
+    return {name: hid for name, hid in ge73.items()
+            if not name.startswith(("Reserve_", "CLK_Keypad")) and name != "CLK_NumLock"}
+
+
+KM = gs66_keymap()
 
 # CLK_* (MSI name) -> OpenRGB KEY_EN_* constant (from RGBControllerKeyNames.h / msi_raider_a18_klc_leds)
 NAME = {
@@ -59,6 +74,9 @@ LAYOUT = [
 ]
 
 def main():
+    missing = [k for k in KM if k not in NAME]
+    if missing:
+        sys.exit(f"error: no OpenRGB KEY_EN_* name for: {', '.join(missing)}")
     # leds[] in row-major layout order; index = position in this list
     order = [k for row in LAYOUT for k in row if k]
     seen = set(order)
@@ -71,10 +89,10 @@ def main():
     H = len(LAYOUT)
 
     out = []
-    out.append(f"/* GS66 KLC per-key layout - generated from gs66-keymap.json ({len(leds)} keys). */")
+    out.append(f"/* GS66 KLC per-key layout - generated from msi-layouts.json GE73Keys ({len(leds)} keys). */")
     out.append("static const msi_laptop_led msi_gs66_klc_leds[] =\n{")
     for k in leds:
-        out.append(f'    {{ {NAME[k]:<26}, 0x{KM[k]["hid"]:02X} }},   // {k}')
+        out.append(f'    {{ {NAME[k]:<26}, 0x{KM[k]:02X} }},   // {k}')
     out.append("};\n")
     if extras:
         out.append(f"/* keys present in keymap but not placed in the physical grid: {', '.join(extras)} */")
@@ -91,12 +109,9 @@ def main():
     out.append("};")
 
     txt = "\n".join(out)
-    dst = os.path.join(HERE, "openrgb-gs66-arrays.h")
-    open(dst, "w").write(txt + "\n")
-    print(f"{len(leds)} leds, matrix {H}x{W} -> {dst}")
-    missing = [k for k in KM if k not in NAME]
-    if missing:
-        print("WARNING unmapped CLK names:", missing, file=sys.stderr)
+    with open(OUT, "w") as f:
+        f.write(txt + "\n")
+    print(f"{len(leds)} leds, matrix {H}x{W} -> {OUT}")
 
 if __name__ == "__main__":
     main()

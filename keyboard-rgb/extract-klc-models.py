@@ -7,17 +7,23 @@ The KLC protocol is shared (ss-klc-base); per-model files only override *data*:
   - physical key coords `(define (get-prism-sync-nonvariant-hid-info) '((hid x y) ...))`
   - `(include "<parent>")` inheritance chain (child overrides parent, ... -> ss-klc-base)
 
-Resolves each MSI KLC model's *effective* values by walking its include chain, and emits
-`msi-klc-models.json` for the msi-klc tool.
+Resolves each MSI KLC model's *effective* values by walking its include chain, and writes
+msi-klc/data/msi-klc-models.json (embedded into the msi-klc tool at build time).
 
-Usage: ./extract-klc-models.py edevice-decrypted/ -o msi-klc-models.json
+The input directory holds the per-model `.lisp` specs from the SteelSeries Engine `.edevice`
+bundles that ship inside MSI Center, decrypted first (see README.md, "Regenerating the data").
+
+Usage: ./extract-klc-models.py edevice-decrypted/ [-o msi-klc/data/msi-klc-models.json]
 """
 import argparse, glob, json, os, re
+
+DEFAULT_OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "msi-klc", "data", "msi-klc-models.json")
 
 def load_all(d):
     specs = {}
     for f in glob.glob(os.path.join(d, "*.lisp")):
-        specs[os.path.basename(f)[:-5]] = open(f, encoding="latin1").read()
+        with open(f, encoding="latin1") as fh:
+            specs[os.path.basename(f)[:-5]] = fh.read()
     return specs
 
 def parent_of(src):
@@ -60,9 +66,9 @@ def resolve(model, specs, fn, *a):
     return None, None
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("dir")
-    ap.add_argument("-o", "--out", default="msi-klc-models.json")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("dir", help="directory of decrypted .edevice .lisp specs")
+    ap.add_argument("-o", "--out", default=DEFAULT_OUT)
     args = ap.parse_args()
     specs = load_all(args.dir)
     klc = [n for n in specs if ("klc" in n or "per-key" in n) and "alc" not in n and n != "ss-klc-base"]
@@ -86,7 +92,8 @@ def main():
             "key_coords": coords,
             "include_chain": chain,
         }
-    json.dump(out, open(args.out, "w"), indent=1)
+    with open(args.out, "w") as fh:
+        json.dump(out, fh, indent=1)
     print(f"{len(out)} MSI KLC models -> {args.out}\n")
     for m, d in out.items():
         print(f"  {m:32s} usb={d['usb'] or '?':10s} scale={d['color_scale']} "

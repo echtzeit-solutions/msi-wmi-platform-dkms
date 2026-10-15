@@ -14,12 +14,15 @@ It pulls three things:
                                      feature-report group); MSI splits the NB keyboard into 6 groups
 
 Usage:
-    ./extract-msi-layouts.py MysticLight_AllDevice.decompiled.cs -o layouts.json
+    ./extract-msi-layouts.py MysticLight_AllDevice.decompiled.cs [-o msi-klc/data/msi-layouts.json | -o -]
 """
 import argparse
 import json
+import os
 import re
 import sys
+
+DEFAULT_OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "msi-klc", "data", "msi-layouts.json")
 
 # `public enum Name : byte {` ... `}`  — capture name + body
 ENUM_RE = re.compile(r'enum\s+(\w+)\s*(?::\s*\w+\s*)?\{(.*?)\}', re.DOTALL)
@@ -48,10 +51,11 @@ def parse_byte_array(body: str) -> list:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("source", help="MysticLight_AllDevice.decompiled.cs")
-    ap.add_argument("-o", "--outfile", default="-")
+    ap.add_argument("-o", "--outfile", default=DEFAULT_OUT, help="output path, or - for stdout")
     args = ap.parse_args()
 
-    src = open(args.source, encoding="utf-8", errors="replace").read()
+    with open(args.source, encoding="utf-8", errors="replace") as f:
+        src = f.read()
 
     enums = {name: parse_enum_body(body) for name, body in ENUM_RE.findall(src)}
 
@@ -87,7 +91,8 @@ def main() -> int:
     if args.outfile == "-":
         print(out)
     else:
-        open(args.outfile, "w").write(out)
+        with open(args.outfile, "w") as f:
+            f.write(out)
         # brief census to stderr
         for n, v in support.items():
             print(f"{n}: {list(v)}", file=sys.stderr)
