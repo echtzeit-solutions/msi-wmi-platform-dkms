@@ -1005,6 +1005,17 @@ pub static REGS: &[RegDef] = &[
         evidence: "RT1316-REGISTERS §8",
     },
     RegDef {
+        addr: 0xc201,
+        name: "EQ_STATUS",
+        access: Access::ReadOnly,
+        width: 8,
+        doc: "Volatile upstream; 0x80 in every capture. No DAT script writes it. Possibly an EQ/coefficient-update status; no commit register has been found, so coefficients are written with the EQ disabled and enabled last.",
+        seen: &[("live", 0x80)],
+        fields: &[],
+        src: U.with(M).with(I),
+        evidence: "RT1316-REGISTERS §8, regmap/HW-EQ.md §5.2",
+    },
+    RegDef {
         addr: 0xc202,
         name: "EQ_EN",
         access: Access::ReadWrite,
@@ -1014,6 +1025,28 @@ pub static REGS: &[RegDef] = &[
         fields: &[field("BANK_EN", 7, 6, V.with(I), "one enable per bank or channel")],
         src: V.with(I),
         evidence: "RT1316-REGISTERS §8",
+    },
+    RegDef {
+        addr: 0xc388,
+        name: "DRC1_L_MODE",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "Last byte of the 9-byte DRC1 record for L (c380-c388: two BE16 times, 0, two thresholds, mode). 39 SKUs write only this byte (0x02 or 0x04); Acer writes the full record with mode 0x02. 0 here (DRC off). Windows' DRC for this SKU runs in the APO, not here.",
+        seen: &[("live", 0x00), ("other SKUs", 0x02), ("other SKUs", 0x04)],
+        fields: &[],
+        src: V.with(I),
+        evidence: "RT1316-REGISTERS §8, regmap/HW-EQ.md §5.2",
+    },
+    RegDef {
+        addr: 0xc391,
+        name: "DRC1_R_MODE",
+        access: Access::ReadWrite,
+        width: 8,
+        doc: "R copy of DRC1_L_MODE (record c389-c391).",
+        seen: &[("live", 0x00), ("other SKUs", 0x02), ("other SKUs", 0x04)],
+        fields: &[],
+        src: V.with(I),
+        evidence: "RT1316-REGISTERS §8, regmap/HW-EQ.md §5.2",
     },
     RegDef {
         addr: 0xc400,
@@ -1617,6 +1650,112 @@ pub static BLOCKS: &[(u32, u32, &str, crate::Sources)] = &[
     (0xc700, 0xc7b4, "PLL/analog blocks, 6 bytes at a 0x10 stride", B.with(I)),
 ];
 
+/// The EQ/DRC block (`0xc200-0xc3a3`): layout and coefficient format.
+///
+/// Evidence (`regmap/HW-EQ.md` §5.2, `RT1316-REGISTERS.md` §8): the format is fixed by vendor data
+/// (decoded SKU filters have exact DC/Nyquist gain) and upstream's
+/// `soc_sdw_rt_amp_coeff_tables.h`; the L/R and bank roles are inferred. On MS-16V5 Windows
+/// writes nothing here (identity biquads, `EQ_EN` = 0): its voicing runs in the APO.
+pub mod eq {
+    use crate::Sources;
+    use crate::s::{I, M, U, V};
+
+    /// 1.0 in Q4.27.
+    pub const Q4_27_ONE: u32 = 0x0800_0000;
+    /// Bytes per biquad: five big-endian 32-bit words `b0 b1 b2 a1 a2`.
+    pub const BQ_STRIDE: u32 = 20;
+    /// Byte registers of one 32-bit word; written most significant byte first.
+    pub const WORD_BYTES: u32 = 4;
+
+    /// One biquad slot: first register, name, evidence.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Slot {
+        pub base: u32,
+        pub name: &'static str,
+        pub src: Sources,
+    }
+
+    /// Biquad slots, transfer function `(b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2)`.
+    pub static BIQUADS: &[Slot] = &[
+        Slot { base: 0xc203, name: "BQ_L1", src: V.with(M) },
+        Slot { base: 0xc217, name: "BQ_L2", src: V.with(I) },
+        Slot { base: 0xc22b, name: "BQ_R1", src: V.with(I) },
+        Slot { base: 0xc23f, name: "BQ_R2", src: V.with(I) },
+        Slot { base: 0xc303, name: "BQ_L3", src: V.with(I) },
+        Slot { base: 0xc317, name: "BQ_L4", src: I },
+        Slot { base: 0xc32b, name: "BQ_R3", src: V.with(I) },
+        Slot { base: 0xc33f, name: "BQ_R4", src: I },
+    ];
+
+    /// Q4.27 gain words (BE32), probably pre-L, pre-R, post-L, post-R (RT1308 has
+    /// `BQ_PRE_VOL_L/R`, `BQ_POST_VOL_L/R`).
+    pub static GAINS: &[Slot] = &[
+        Slot { base: 0xc261, name: "EQ_GAIN0", src: V.with(I) },
+        Slot { base: 0xc265, name: "EQ_GAIN1", src: V.with(I) },
+        Slot { base: 0xc269, name: "EQ_GAIN2", src: V.with(I) },
+        Slot { base: 0xc26d, name: "EQ_GAIN3", src: V.with(I) },
+    ];
+
+    /// 9-byte DRC records: BE16 time, BE16 time, BE16 0, threshold, threshold, mode.
+    pub static DRC: &[Slot] = &[
+        Slot { base: 0xc380, name: "DRC1_L", src: V.with(I) },
+        Slot { base: 0xc389, name: "DRC1_R", src: V.with(I) },
+        Slot { base: 0xc392, name: "DRC2_L", src: V.with(I) },
+        Slot { base: 0xc39b, name: "DRC2_R", src: V.with(I) },
+    ];
+    /// Bytes per DRC record.
+    pub const DRC_LEN: u32 = 9;
+
+    /// Control bytes: `EQ_CTRL1` (vendor INIT 0xc0, default 0x40), `EQ_EN` (b7/b6, vendor POWERON 0xc0).
+    pub const EQ_CTRL1: u32 = 0xc200;
+    pub const EQ_EN: u32 = 0xc202;
+    /// Sample rate the vendor coefficients are designed for (the amp runs at 48 kHz here).
+    pub const DESIGN_RATE_HZ: u32 = 48_000;
+    /// Evidence of the coefficient format itself.
+    pub const FORMAT_SRC: Sources = V.with(U).with(M);
+
+    /// Q4.27 word to a float.
+    #[must_use]
+    #[allow(clippy::cast_possible_wrap, reason = "reinterpreting the 32-bit word as two's complement")]
+    pub fn q4_27_to_f64(word: u32) -> f64 {
+        f64::from(word as i32) / f64::from(Q4_27_ONE)
+    }
+
+    /// Float to a Q4.27 word, rounding to nearest; `None` outside [-16, 16).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "range-checked against i32 first")]
+    pub fn f64_to_q4_27(x: f64) -> Option<u32> {
+        let v = (x * f64::from(Q4_27_ONE)).round();
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v) {
+            return None;
+        }
+        Some(v as i64 as i32 as u32)
+    }
+
+    /// Register image of one biquad `[b0, b1, b2, a1, a2]`, in write order (address `base + i`).
+    #[must_use]
+    pub fn biquad_bytes(c: [f64; 5]) -> Option<[u8; BQ_STRIDE as usize]> {
+        let mut out = [0u8; BQ_STRIDE as usize];
+        for (i, x) in c.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&f64_to_q4_27(*x)?.to_be_bytes());
+        }
+        Some(out)
+    }
+
+    /// Inverse of [`biquad_bytes`].
+    #[must_use]
+    pub fn biquad_from_bytes(b: &[u8; BQ_STRIDE as usize]) -> [f64; 5] {
+        let mut c = [0.0; 5];
+        for (i, x) in c.iter_mut().enumerate() {
+            *x = q4_27_to_f64(u32::from_be_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]));
+        }
+        c
+    }
+
+    /// The identity biquad (power-on default of every slot).
+    pub const IDENTITY: [f64; 5] = [1.0, 0.0, 0.0, 0.0, 0.0];
+}
+
 /// Register writes that come from upstream's `SoundWire` setup and must not be copied to the I2S
 /// configuration.
 pub const SDW_ONLY_WRITES: &[(u32, u8)] = &[
@@ -1684,6 +1823,35 @@ mod tests {
             assert_eq!(f[0].field.name, "PROT_ACTIVE");
             assert_eq!(f[0].value, active);
         }
+    }
+
+    #[test]
+    fn eq_layout_and_format() {
+        // Slots are contiguous 20-byte biquads inside the documented blocks.
+        for w in eq::BIQUADS.windows(2) {
+            assert!(w[0].base < w[1].base);
+        }
+        assert_eq!(eq::BIQUADS[1].base - eq::BIQUADS[0].base, eq::BQ_STRIDE);
+        assert_eq!(eq::BIQUADS[3].base + eq::BQ_STRIDE - 1, 0xc252);
+        assert_eq!(eq::BIQUADS[7].base + eq::BQ_STRIDE - 1, 0xc352);
+        assert_eq!(eq::DRC[3].base + eq::DRC_LEN - 1, 0xc3a3);
+        assert_eq!(eq::GAINS[3].base + 3, 0xc270);
+        // Identity: b0 = 0x08000000 big endian, rest zero (the live default).
+        let id = eq::biquad_bytes(eq::IDENTITY).expect("in range");
+        assert_eq!(&id[..4], &[0x08, 0, 0, 0]);
+        assert!(id[4..].iter().all(|&b| b == 0));
+        // Round trip of a synthetic 2nd-order low-pass (RBJ, 1 kHz, Q 0.707, 48 kHz): DC gain 1.
+        let w0 = 2.0 * std::f64::consts::PI * 1000.0 / 48_000.0;
+        let alpha = w0.sin() / (2.0 * 0.707);
+        let a0 = 1.0 + alpha;
+        let b0 = (1.0 - w0.cos()) / 2.0 / a0;
+        let c = [b0, 2.0 * b0, b0, -2.0 * w0.cos() / a0, (1.0 - alpha) / a0];
+        let back = eq::biquad_from_bytes(&eq::biquad_bytes(c).expect("in range"));
+        let dc = (back[0] + back[1] + back[2]) / (1.0 + back[3] + back[4]);
+        assert!((dc - 1.0).abs() < 1e-5, "dc {dc}");
+        assert_eq!(eq::f64_to_q4_27(-1.0), Some(0xf800_0000));
+        assert_eq!(eq::f64_to_q4_27(16.0), None);
+        assert!(find(REGS, 0xc201).is_some() && find(REGS, 0xc388).is_some());
     }
 
     #[test]

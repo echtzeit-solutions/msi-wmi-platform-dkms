@@ -252,7 +252,8 @@ of every biquad is `b0 = 0x08000000`, rest 0 (identity).
 | `c380-c388`, `c389-c391` | `DRC1_L`, `DRC1_R` | rw | 0 | Acer: `03 e8 03 e8 00 00 f8 f8 02` both; 39 SKUs write only the last byte (`c388`/`c391`) = 02 or 04 | 9-byte record: two 16-bit times (1000), 0, two thresholds (f8 = −8?), mode/enable byte | I |
 | `c392-c39a`, `c39b-c3a3` | `DRC2_L`, `DRC2_R` | rw | 0 | Acer: `00 14 00 14 00 00 f8 f8 01` | second stage (20 ms?), mode 1 | I |
 
-MS-16V5 (MSI_131E) writes none of these; the chain is identity, EQ disabled.
+MS-16V5 (MSI_131E) writes none of these; the chain is identity, EQ disabled. How Windows drives
+(or does not drive) this block and the codec-side EQ: `HW-EQ.md`; layout helpers: `rtk-regs` `rt1316::eq`.
 
 ---
 

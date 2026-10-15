@@ -19,6 +19,12 @@ pub enum VendorNid {
     /// ALC5505 companion DSP slot. Absent here (`GET_PARAMETER 0` returns 0); the 0x7ff
     /// "function reset" Windows sends first is a no-op.
     Alc5505Dsp = 0x51,
+    /// Processing EQ block, left (coefex; see [`proc_eq`]). Used by the vendor driver on the
+    /// ALC225 family; never written on MS-16V5. Present on this revision (measured 2026-10-15:
+    /// idle `CTRL` = 0x0008, EQ off; `regmap/HW-EQ.md` §7).
+    ProcEqL = 0x53,
+    /// Processing EQ block, right (coefex; same layout as [`VendorNid::ProcEqL`]).
+    ProcEqR = 0x54,
     /// Direct-drive headphone amp (coefex), headset paths only.
     HpAmp = 0x57,
     /// Headphone depop engine (coefex): idx 0 bit 15 starts, idx 1 bit 7 busy.
@@ -506,6 +512,213 @@ pub static COEFS: &[RegDef] = &[
     },
 ];
 
+/// Processing EQ block on coefex NIDs 0x53 (L) / 0x54 (R) of the ALC225 family.
+///
+/// Evidence (`regmap/HW-EQ.md` §2, §5.1): RTKVHD64's codec hardware-EQ object (`HwEq_*`, codec ids
+/// 0x225/0x255/0x256 on these NIDs; 0x269/0x275 use NID 0x20 indices instead) and the `EqVol` object
+/// (`EqVol_*`, COEF 0x82 > 5). ALC274 is in the same family and its chip object toggles
+/// `CTRL.EQ_EN` (`AzCALC274_SetN53EqEnable`), but no path that runs on MS-16V5 touches the block
+/// (COEF 0x82 = 4, no `RTHWEQ`/`RTEQVOLEX` data, no ALC274 entry in the `HwEq` tables). Upstream
+/// Linux uses NID 0x53 idx 1 ("AGC MUX", ALC283) and idx 2 b15 (ALC225/256 init) only.
+pub mod proc_eq {
+    use crate::s::{I, U, X};
+    use crate::{Access, RegDef, Sources, field};
+
+    /// The two NIDs, left first.
+    pub const NIDS: [u8; 2] = [0x53, 0x54];
+    /// Control word (index 0 on NID 0x53).
+    pub const CTRL: u16 = 0x00;
+    /// `CTRL` b14: EQ enable. Cleared while coefficients are written, restored after.
+    pub const EQ_EN: u16 = 1 << 14;
+    /// `CTRL` b15: set after a coefficient load (update strobe, inferred).
+    pub const UPDATE: u16 = 1 << 15;
+    /// `CTRL` b11: set in the second enable step, cleared 10 ms before `EQ_EN` on disable
+    /// (`EqVol`); role unknown.
+    pub const CTRL_B11: u16 = 1 << 11;
+    /// `EqVol` enable, step 1 (OR-ed into the saved control value): b15 b14 b10 b4:2.
+    pub const EQVOL_ON_A: u16 = 0xc41c;
+    /// `EqVol` enable, step 2, 10 ms later: b14 b11 b10 b4:2 (b15 dropped).
+    pub const EQVOL_ON_B: u16 = 0x4c1c;
+
+    /// 16-bit coefficients are Q2.13 (`HwEq_Q13ToDouble`: x * 2^-13).
+    pub const Q13_ONE: i32 = 1 << 13;
+    /// 32-bit split coefficients (band types 5/6) are x * 2^-25 (`HwEq_Q25ToDouble`).
+    pub const Q25_ONE: i64 = 1 << 25;
+
+    /// Band kinds in the vendor layout tables (`{u16 kind, u16 idx_a, idx_b, idx_c, i32 ok}`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(u16)]
+    pub enum BandKind {
+        /// First-order shelf (pole, gain): dB = 20 log10(2g + 1), fc = atan((1-p)/(1+p)) fs/pi.
+        Shelf1A = 1,
+        /// First-order shelf, other direction.
+        Shelf1B = 2,
+        /// Three-coefficient band (reversed by `HwEq_RevBand3`).
+        Band3 = 3,
+        /// Second-order peaking band (three coefficients -> gain, fc, Q).
+        Peak = 4,
+        /// High halves of a 32-bit three-coefficient band.
+        Hi32 = 5,
+        /// Low halves of the same band.
+        Lo32 = 6,
+    }
+
+    /// One band: kind and coefficient indices (0 = unused).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Band {
+        pub kind: BandKind,
+        pub idx: [u16; 3],
+    }
+
+    const fn b(kind: BandKind, a: u16, m: u16, c: u16) -> Band {
+        Band { kind, idx: [a, m, c] }
+    }
+
+    /// Index layout the vendor driver uses for ALC225/ALC256 (table 0x196050), per NID.
+    pub static LAYOUT_ALC225_256: &[Band] = &[
+        b(BandKind::Shelf1A, 0x03, 0, 0x04),
+        b(BandKind::Hi32, 0x05, 0x07, 0x09),
+        b(BandKind::Lo32, 0x06, 0x08, 0x0a),
+        b(BandKind::Peak, 0x0f, 0x10, 0x11),
+        b(BandKind::Peak, 0x12, 0x13, 0x14),
+        b(BandKind::Peak, 0x15, 0x16, 0x17),
+        b(BandKind::Peak, 0x18, 0x19, 0x1a),
+        b(BandKind::Shelf1B, 0x1b, 0, 0x1c),
+    ];
+
+    /// Index layout for ALC255 (table 0x195ff0), per NID.
+    pub static LAYOUT_ALC255: &[Band] = &[
+        b(BandKind::Shelf1A, 0x03, 0, 0x04),
+        b(BandKind::Peak, 0x08, 0x09, 0x0a),
+        b(BandKind::Peak, 0x0b, 0x0c, 0x0d),
+        b(BandKind::Peak, 0x0e, 0x0f, 0x10),
+        b(BandKind::Peak, 0x11, 0x12, 0x13),
+        b(BandKind::Shelf1B, 0x14, 0, 0x15),
+        b(BandKind::Band3, 0x05, 0x06, 0x07),
+    ];
+
+    /// Q2.13 word to a float.
+    #[must_use]
+    #[allow(clippy::cast_possible_wrap, reason = "reinterpreting the 16-bit register as two's complement")]
+    pub fn q13_to_f64(word: u16) -> f64 {
+        f64::from(word as i16) / f64::from(Q13_ONE)
+    }
+
+    /// Float to Q2.13 the way the driver does (`HwEq_DoubleToQ13`: round half away, saturate).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturated to the i16 range first")]
+    pub fn f64_to_q13(x: f64) -> u16 {
+        let v = x * f64::from(Q13_ONE);
+        if v >= 32766.5 {
+            0x7fff
+        } else if v <= -32767.5 {
+            0x8000
+        } else {
+            v.round() as i16 as u16
+        }
+    }
+
+    const SRC_CTRL: Sources = X.with(I);
+
+    /// Known indices (same on 0x53 and 0x54 unless noted).
+    pub static COEFS: &[RegDef] = &[
+        RegDef {
+            addr: 0x00,
+            name: "PEQ_CTRL",
+            access: Access::ReadWrite,
+            width: 16,
+            doc: "NID 0x53 only. HwEq clears b14 before loading coefficients and restores it; EQVol sets b15 after loading and enables with 0xc41c then 0x4c1c (10 ms apart), disables b11 then b14 (10 ms apart). AzCALC274 chip slot 4 writes b14.",
+            seen: &[],
+            fields: &[
+                field("UPDATE", 15, 15, SRC_CTRL, "set after a coefficient load and in enable step 1 (strobe?)"),
+                field("EQ_EN", 14, 14, X, "processing EQ enable"),
+                field("B11", 11, 11, X, "set in enable step 2, cleared first on disable (EQVol)"),
+                field("B10", 10, 10, X, "set in both enable steps (EQVol)"),
+                field("B4_2", 4, 2, X, "set in both enable steps (EQVol)"),
+            ],
+            src: SRC_CTRL,
+            evidence: "regmap/HW-EQ.md §5.1 (HwEq_SetEnable 0x49068, EqVol_SetN53Enable 0x4e924c)",
+        },
+        RegDef {
+            addr: 0x01,
+            name: "PEQ_AGC_MUX",
+            access: Access::ReadWrite,
+            width: 16,
+            doc: "Upstream ALC283 init: UPDATE_COEFEX(0x53, 0x01, 0x000f, 0x0008) /* AGC MUX */. Not used by the HwEq tables.",
+            seen: &[],
+            fields: &[field("AGC_MUX", 3, 0, U, "AGC mux select (ALC283)")],
+            src: U,
+            evidence: "linux alc269.c alc283_coefs",
+        },
+        RegDef {
+            addr: 0x02,
+            name: "PEQ_02",
+            access: Access::ReadWrite,
+            width: 16,
+            doc: "Upstream ALC225/256 init pulses b15 (set, then clear: 'Clear bit').",
+            seen: &[],
+            fields: &[field("CLEAR", 15, 15, U, "pulsed at init")],
+            src: U,
+            evidence: "linux alc269.c (alc256/alc225 init)",
+        },
+        RegDef {
+            addr: 0x03,
+            name: "PEQ_SHELF1_P",
+            access: Access::ReadWrite,
+            width: 16,
+            doc: "First shelf pole (Q2.13) on 225/255/256; EQVol writes it per channel.",
+            seen: &[],
+            fields: &[],
+            src: X,
+            evidence: "regmap/HW-EQ.md §5.1",
+        },
+        RegDef {
+            addr: 0x04,
+            name: "PEQ_SHELF1_G",
+            access: Access::ReadWrite,
+            width: 16,
+            doc: "First shelf gain term g (Q2.13), dB = 20 log10(2g + 1).",
+            seen: &[],
+            fields: &[],
+            src: X,
+            evidence: "regmap/HW-EQ.md §5.1",
+        },
+        RegDef {
+            addr: 0x1b,
+            name: "PEQ_1B",
+            access: Access::ReadWrite,
+            width: 16,
+            doc: "Last shelf pole on 225/256 (Shelf1B 0x1b/0x1c); EQVol writes 0x1b-0x1d.",
+            seen: &[],
+            fields: &[],
+            src: X,
+            evidence: "regmap/HW-EQ.md §5.1",
+        },
+        RegDef {
+            addr: 0x1c,
+            name: "PEQ_1C",
+            access: Access::ReadWrite,
+            width: 16,
+            doc: "Last shelf gain term on 225/256.",
+            seen: &[],
+            fields: &[],
+            src: X,
+            evidence: "regmap/HW-EQ.md §5.1",
+        },
+        RegDef {
+            addr: 0x1d,
+            name: "PEQ_1D",
+            access: Access::ReadWrite,
+            width: 16,
+            doc: "Written by EQVol after 0x1b/0x1c; outside the HwEq layouts (gain or volume word?).",
+            seen: &[],
+            fields: &[],
+            src: X.with(I),
+            evidence: "regmap/HW-EQ.md §5.1",
+        },
+    ];
+}
+
 /// Vendor/non-standard verbs.
 pub mod verbs {
     /// 4-bit verbs (16-bit payload).
@@ -549,5 +762,29 @@ mod tests {
         for w in COEFS.windows(2) {
             assert!(w[0].addr < w[1].addr);
         }
+        for w in proc_eq::COEFS.windows(2) {
+            assert!(w[0].addr < w[1].addr);
+        }
+    }
+
+    #[test]
+    fn proc_eq_format() {
+        assert_eq!(proc_eq::f64_to_q13(1.0), 0x2000);
+        assert_eq!(proc_eq::f64_to_q13(-0.5), 0xf000);
+        assert_eq!(proc_eq::f64_to_q13(10.0), 0x7fff);
+        assert!((proc_eq::q13_to_f64(0x2000) - 1.0).abs() < 1e-12);
+        let ctrl = find(proc_eq::COEFS, u32::from(proc_eq::CTRL)).expect("ctrl");
+        let f: Vec<_> = ctrl.decode(u32::from(proc_eq::EQVOL_ON_B)).collect();
+        assert!(f.iter().any(|v| v.field.name == "EQ_EN" && v.value == 1));
+        assert!(f.iter().any(|v| v.field.name == "UPDATE" && v.value == 0));
+        // Every coefficient index used by a layout is unique within it.
+        for l in [proc_eq::LAYOUT_ALC225_256, proc_eq::LAYOUT_ALC255] {
+            let mut idx: Vec<u16> = l.iter().flat_map(|b| b.idx).filter(|&i| i != 0).collect();
+            let n = idx.len();
+            idx.sort_unstable();
+            idx.dedup();
+            assert_eq!(idx.len(), n);
+        }
+        assert_eq!(VendorNid::ProcEqL as u8, proc_eq::NIDS[0]);
     }
 }

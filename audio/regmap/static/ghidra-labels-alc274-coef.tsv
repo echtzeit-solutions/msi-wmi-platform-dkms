@@ -12,7 +12,7 @@ address	new_name	reason
 005a8774	AzCALC274_SetHpPinObj	stores HP pin (0x21) node at chip+0x88 and AzX+0x560 [dec]
 005a8810	AzCALC274_SetIdlePwrSave37_16	chip slot 6 (vt+0x30): COEF 0x37 b4, 0x16 b9 = p [dec]
 005a887c	AzCALC274_SetIdlePwrSave37_20	chip slot 8 (vt+0x40): COEF 0x37 b4, 0x20 b8 = p [dec]
-005a88e8	AzCALC274_SetIdlePwrSaveN53	chip slot 4 (vt+0x20): coefex 0x53[0] b14 = p [dec]
+005a88e8	AzCALC274_SetN53EqEnable	chip slot 4 (vt+0x20): coefex 0x53[0] b14 = p, processing-EQ enable (was IdlePwrSave; see regmap/HW-EQ.md §2.3) [dec]
 005a8920	AzCALC274_SetCoef03PdField	chip slot 86: COEF 0x03 b15:14 (8) / b13:12 (9) = 3/0, gate AzX+0x93e b0 [dec]
 005a8990	AzCALC274_SilenceDetectStatusGetSet	chip slot 89: Get/Set of COEF 0x30 SD fields + amp state from COEF 0x70 b0 / 0x10 b14 [str via 000c614c/000c61c0]
 005a8dc0	AzCALC274_SilenceDetectCfgGetSet	chip slot 90: Get/Set COEF 0x30 SD level/time fields [str]

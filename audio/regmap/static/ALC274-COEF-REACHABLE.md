@@ -292,7 +292,7 @@ apply. Name **`HwFeatureLevel`** (silicon feature/revision level; ≥6 and ≥7 
 | 0x58 [1] b7 | R poll ≤10×50 ms | :596/:619 | OFF | depop busy | lnx, high |
 | 0x58 [9]/[0x15]/[0x18] | R; retry if b12:8 == 0x1f | :625-627, string `DoCalibration,N58Coef09=%04X,N58Coef15=%04X,N58Coef18=%04X` | OFF | depop calibration results (b12:8 saturates at 0x1f = fail) | str, med |
 | 0x58 [0x16] | R, `== 0` → TRUE | FUN_005a489c :33 (no callers; adjacent to chip ctor) | unknown | calibration-done predicate? | dec, low |
-| 0x53 [0] b14 | = p | chip slot 4 5a88e8 (customer 0x1b caller) | NOT-274-config | idle power-save | dec, low |
+| 0x53 [0] b14 | = p | chip slot 4 5a88e8 (callers: EqVol, customer 0x1b) | NOT-274-config | processing-EQ enable (HW-EQ.md §2.3; was "idle power-save") | dec, med |
 | 0x5a [0] | | `RtkAmp_ScanAndLoad` 0x225 only | NOT-274 | | |
 | 0x5b [0x0a] | = 0x5200 | AzCMSI_AfterRestoreComplete / ReadMsiInfo, codec 0x1220 only | NOT-274 | | |
 | 0x5c [*] | | 0x245/0x287 V/I blocks | NOT-274 | | |
