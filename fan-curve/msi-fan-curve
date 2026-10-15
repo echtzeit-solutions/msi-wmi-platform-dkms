@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Apply a fan curve to the msi-wmi-platform hwmon device (hardware curve; the EC runs it).
-# Ported from the isw model: 6 temperature points -> 6 speed points, per fan (CPU=pwm1, GPU=pwm2).
+# 6 temperature points -> 6 speed points per fan (CPU=pwm1, GPU=pwm2).
 # Temps are written in plain degrees C (this driver's raw unit, NOT the hwmon
 # millidegree convention) -- re-check if the driver ever converts.
 # Usage: msi-fan-curve [CONFFILE]   (default /etc/msi-fan-curve.conf)
