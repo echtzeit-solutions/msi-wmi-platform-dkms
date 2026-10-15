@@ -148,7 +148,7 @@ encodings below are rt1318's; they are plausible but not verified for RT1316.
 | 7 | 1/1/1 | `EN7` |
 | 5 | 1/1/1 | `EN5` |
 | 4 | 0/1/1 | `EN4` (INIT sets it, firmware leaves it 0; whether V/I needs it is not settled: the c091 A/B in VI-SENSE §10 did not log `c00b`) |
-| 3 | 0/0/1 | `EN_PROT` (PROTECTION_ON) |
+| 3 | 0/0/1 | `EN_PROT` (PROTECTION_ON). **Enables an on-chip 17.58 Hz pilot** (measured 2026-10-15 offline in the 2026-10-13 bit-test V/I captures `bits-full/c00b-{b7,bf,af}.wav`, aplay to hw, no Linux pilot, speaker gain 192, silence detection on, 1 kHz L / 1.5 kHz R program): b7 shows nothing at 17.578 Hz (≤ 5 dB over the floor); bf and af show a line at 17.580 Hz, ~39 mV on V L and V R (+72 dB over the 8-40 Hz floor), R channel V/I = 4.36 Ω (= R0 R), present from the first 0.5 s of the stream. Program tones unchanged. Live test 2026-10-15 (`pilot-src/run-1750`, bit 3 set/cleared during a running stream, 1 kHz −30 dBFS / digital silence / 1 kHz): the line appears within 0.5 s of the write and stops on clear; **17.578 Hz**, **18.7 mV peak on V L and V R (~4.0 mA), independent of amp volume (`c012` ff/ef/a7) and codec Speaker volume (60/30)**, i.e. injected after every volume; V/I 4.70 / 4.50 Ω ±0.03; program level unchanged. With silence detection off it runs through digital silence; with it on (`c093` 0x80) digital silence gates the amp (`c09c` 0x61, `c082` b7 clears, V/I stream all zeros) and the pilot stops. The 2026-10-13 capture read ~39 mV (amp mode/state then not recorded) |
 | 2:0 | 7/7/7 | `EN2..0` |
 
 ---
@@ -361,7 +361,7 @@ mode event), `c09c` (status semantics), `c093/c09d` (status bits), `0x0000` (nev
    events exist) and for a TDM-capable model. Medium.
 2. **`c09c` bits 1, 3, 5, 6 and the status read**; `c09d`/`c093` status bits. Power works with the known
    0x71/0x70, but a correct `is_powered()` check and fault detection need the status bits. Medium.
-3. **Protection block** (`c00b` bit3, `c60e`, `c60b`, `c60c`, `c612`, `c614-c617`): what PROTECTION_ON really
+3. **Protection block** (`c00b` bit3 = on-chip 17.58 Hz pilot, see §3; `c60e`, `c60b`, `c60c`, `c612`, `c614-c617` may set its level/frequency): what PROTECTION_ON further
    enables (on-chip limiter, DC detect, overtemperature?) and whether `c60c` is an R0 limit. High for safety,
    but all known-good values are fixed by the DAT.
 4. **Measurement/status registers** (`c40d`, `c408-c409`, `c427-c428`, `c080-c083`, `c09e-c0a1`, `d102`): an on-chip
