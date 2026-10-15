@@ -10,8 +10,7 @@ three adapters cannot be backed by anything.
 
 Add an ADL-P table with dpa, dpb and tc1-tc4.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01K5N3TgcjAjsy9rH6hrR4SG
+Assisted-by: Claude:claude-opus-5-5
 ---
  drivers/gpu/drm/i915/display/intel_gmbus.c | 12 ++++++++++++
  1 file changed, 12 insertions(+)

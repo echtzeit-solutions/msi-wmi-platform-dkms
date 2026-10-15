@@ -25,8 +25,7 @@ outputs are set up unregister every GMBUS adapter that no connector
 uses as its DDC bus. Earlier PCHs keep all adapters: SDVO and DVO use
 GMBUS to talk to the encoder chip, not as a connector DDC bus.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01K5N3TgcjAjsy9rH6hrR4SG
+Assisted-by: Claude:claude-opus-5-5
 ---
  .../drm/i915/display/intel_display_driver.c   |  2 +
  drivers/gpu/drm/i915/display/intel_gmbus.c    | 50 +++++++++++++++++++
