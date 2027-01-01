@@ -1,0 +1,11 @@
+diff --git a/drivers/platform/x86/msi-wmi-platform.c b/drivers/platform/x86/msi-wmi-platform.c
+--- a/drivers/platform/x86/msi-wmi-platform.c
++++ b/drivers/platform/x86/msi-wmi-platform.c
+@@ -401,6 +401,7 @@
+ 		},
+ 		.driver_data = &model_gen2,
+ 	},
++	{ },
+ };
+ 
+ /* Match by EC firmware ID prefix (EC RAM 0xA0.., e.g. "16V5EMS1" -> "16V5"). */

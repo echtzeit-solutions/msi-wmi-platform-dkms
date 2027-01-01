@@ -401,6 +401,7 @@ static const struct dmi_system_id msi_models[] = {
 		},
 		.driver_data = &model_gen2,
 	},
+	{ },
 };
 
 /* Match by EC firmware ID prefix (EC RAM 0xA0.., e.g. "16V5EMS1" -> "16V5"). */
