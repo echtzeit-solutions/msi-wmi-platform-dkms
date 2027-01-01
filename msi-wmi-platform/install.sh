@@ -42,6 +42,7 @@ else
 fi
 
 VER=$(dkms_conf_version "$here")
+[[ -z $(dkms status "$PKG/$VER" 2>/dev/null) ]] || dkms remove -m "$PKG" -v "$VER" --all -c "$here/dkms.conf"
 dkms_purge "$PKG"
 dkms_stage "$PKG" "$VER" "$here" msi-wmi-platform.c firmware_attributes_class.h Makefile dkms.conf
 dkms_deploy "$PKG" "$VER" --force # --force: override the in-tree module
